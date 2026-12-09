@@ -1,7 +1,10 @@
 // Package channel define o contrato que todo canal de mensagem implementa.
 package channel
 
-import "context"
+import (
+	"context"
+	"time"
+)
 
 // Attachment descreve um anexo. Só o texto é entregue hoje; o tipo já existe
 // para que imagem, áudio e documento entrem sem mudar o contrato.
@@ -19,6 +22,7 @@ type Message struct {
 	Chat        string // endereço da conversa no canal, para onde vai a resposta
 	ReplyTo     string // ID da mensagem citada, vazio se não houver
 	Text        string
+	At          time.Time // quando o canal recebeu
 	Attachments []Attachment
 	FromOwner   bool // true só para o dono; outros entram como notícia
 }

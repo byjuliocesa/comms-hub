@@ -137,7 +137,7 @@ func incoming(e *waEvents.Message) (Message, bool) {
 	if info.IsFromMe || info.IsGroup || e.Message == nil || e.Message.GetReactionMessage() != nil {
 		return Message{}, false
 	}
-	m := Message{ID: info.ID, Channel: "whatsapp", Chat: info.Chat.String()}
+	m := Message{ID: info.ID, Channel: "whatsapp", Chat: info.Chat.String(), At: info.Timestamp}
 	switch {
 	case info.Sender.Server == types.DefaultUserServer:
 		m.From = info.Sender.User
