@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"io"
 	"strings"
-	"sync"
 
 	"go.mau.fi/whatsmeow"
 	"go.mau.fi/whatsmeow/proto/waE2E"
@@ -20,11 +19,10 @@ import (
 )
 
 // WhatsApp liga o hub a um número como dispositivo do WhatsApp Web.
-// A chave do dispositivo fica no arquivo SQLite dbPath.
+// A chave do dispositivo fica no arquivo SQLite DBPath.
 type WhatsApp struct {
 	DBPath string
 
-	mu     sync.Mutex
 	client *whatsmeow.Client
 }
 
@@ -85,24 +83,15 @@ func (w *WhatsApp) Start(ctx context.Context, in chan<- Message) error {
 	}
 	w.client.AddEventHandler(func(raw any) {
 		e, ok := raw.(*waEvents.Message)
-		if !ok || e.Info.IsFromMe || e.Message == nil {
+		if !ok {
 			return
 		}
-		text := e.Message.GetConversation()
-		if text == "" {
-			text = e.Message.GetExtendedTextMessage().GetText()
-		}
-		if text == "" {
+		m, ok := incoming(e)
+		if !ok {
 			return
 		}
 		select {
-		case in <- Message{
-			ID:      e.Info.ID,
-			Channel: w.Name(),
-			From:    e.Info.Sender.User,
-			Text:    text,
-			ReplyTo: e.Message.GetExtendedTextMessage().GetContextInfo().GetStanzaID(),
-		}:
+		case in <- m:
 		case <-ctx.Done():
 		}
 	})
@@ -114,14 +103,58 @@ func (w *WhatsApp) Start(ctx context.Context, in chan<- Message) error {
 	return nil
 }
 
-// Send envia texto para o número to (só dígitos, com DDI).
+// Send envia texto para to: o Chat de uma mensagem recebida ou um número só com dígitos.
 func (w *WhatsApp) Send(ctx context.Context, to string, m Message) (string, error) {
-	jid := types.NewJID(to, types.DefaultUserServer)
+	jid := types.NewJID(Digits(to), types.DefaultUserServer)
+	if strings.Contains(to, "@") {
+		var err error
+		if jid, err = types.ParseJID(to); err != nil {
+			return "", err
+		}
+	}
 	resp, err := w.client.SendMessage(ctx, jid, &waE2E.Message{Conversation: proto.String(m.Text)})
 	if err != nil {
 		return "", err
 	}
 	return resp.ID, nil
+}
+
+// incoming converte uma mensagem direta de texto. Ignora grupos, reações e as do próprio número.
+// O remetente pode vir como LID (id interno do WhatsApp); nesse caso o número está em SenderAlt.
+func incoming(e *waEvents.Message) (Message, bool) {
+	info := e.Info
+	if info.IsFromMe || info.IsGroup || e.Message == nil || e.Message.GetReactionMessage() != nil {
+		return Message{}, false
+	}
+	m := Message{ID: info.ID, Channel: "whatsapp", Chat: info.Chat.String()}
+	switch {
+	case info.Sender.Server == types.DefaultUserServer:
+		m.From = info.Sender.User
+	case info.SenderAlt.Server == types.DefaultUserServer:
+		m.From = info.SenderAlt.User
+	}
+	m.Text = e.Message.GetConversation()
+	if x := e.Message.GetExtendedTextMessage(); x != nil {
+		m.Text = x.GetText()
+		m.ReplyTo = x.GetContextInfo().GetStanzaID()
+	}
+	m.Text = strings.TrimSpace(m.Text)
+	return m, m.Text != ""
+}
+
+// SamePhone compara dois números brasileiros ou estrangeiros, com ou sem o 55 e com ou sem o 9
+// depois do DDD, que contas antigas do WhatsApp não têm.
+func SamePhone(a, b string) bool {
+	na, nb := localPhone(Digits(a)), localPhone(Digits(b))
+	return na != "" && na == nb
+}
+
+func localPhone(d string) string {
+	d = strings.TrimPrefix(d, "55")
+	if len(d) == 11 && d[2] == '9' {
+		d = d[:2] + d[3:]
+	}
+	return d
 }
 
 // Digits deixa só os dígitos de um número, para comparar com o do WhatsApp.

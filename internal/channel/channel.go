@@ -15,7 +15,8 @@ type Attachment struct {
 type Message struct {
 	ID          string
 	Channel     string // nome do canal de origem
-	From        string // identificador do remetente no canal
+	From        string // remetente: no WhatsApp, o número só com dígitos
+	Chat        string // endereço da conversa no canal, para onde vai a resposta
 	ReplyTo     string // ID da mensagem citada, vazio se não houver
 	Text        string
 	Attachments []Attachment
