@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"fmt"
 	"io"
+	"log"
 	"os"
 	"strings"
 
@@ -87,17 +88,22 @@ func (w *WhatsApp) Start(ctx context.Context, in chan<- Message) error {
 		return fmt.Errorf("WhatsApp não pareado: rode `comms pair whatsapp` antes")
 	}
 	w.client.AddEventHandler(func(raw any) {
-		e, ok := raw.(*waEvents.Message)
-		if !ok {
-			return
-		}
-		m, ok := incoming(e)
-		if !ok {
-			return
-		}
-		select {
-		case in <- m:
-		case <-ctx.Done():
+		switch e := raw.(type) {
+		case *waEvents.Connected:
+			log.Print("whatsapp: conectado")
+		case *waEvents.Disconnected:
+			log.Print("whatsapp: desconectado; tentando de novo")
+		case *waEvents.LoggedOut:
+			log.Print("whatsapp: o celular desconectou este aparelho; pareie de novo")
+		case *waEvents.Message:
+			m, ok := incoming(e)
+			if !ok {
+				return
+			}
+			select {
+			case in <- m:
+			case <-ctx.Done():
+			}
 		}
 	})
 	if err := w.client.Connect(); err != nil {

@@ -37,8 +37,8 @@ go test ./...
 ## Etapas
 
 - [x] (a) contrato de canal e canal de eco para testes
-- [x] (a) CLI `comms` com pareamento por QR (não testado com celular ainda)
-- [ ] (a) canal WhatsApp: eco validado de ponta a ponta
+- [x] (a) CLI `comms` com pareamento por QR
+- [x] (a) canal WhatsApp: eco validado de ponta a ponta
 - [ ] (b) cadastro de sistemas e roteamento
 - [ ] (c) envio dos sistemas para a pessoa
 - [ ] (d) saúde e aviso de falha

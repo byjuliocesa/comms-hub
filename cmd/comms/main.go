@@ -97,17 +97,21 @@ func serve(ctx context.Context, w *channel.WhatsApp, owner string) {
 	go func() {
 		for m := range in {
 			if !channel.SamePhone(m.From, owner) {
-				continue // mensagens de outros não são respondidas nesta etapa
+				log.Print("mensagem recebida de outra pessoa; ignorada nesta etapa")
+				continue
 			}
+			log.Print("mensagem recebida do dono")
 			if _, err := w.Send(ctx, m.Chat, channel.Message{Text: m.Text}); err != nil {
 				log.Printf("eco falhou: %v", err)
+				continue
 			}
+			log.Print("eco enviado")
 		}
 	}()
 	if !w.Paired() {
 		log.Fatal("WhatsApp não pareado: rode `comms pair whatsapp` antes")
 	}
-	log.Print("canal WhatsApp ligado")
+	log.Print("canal WhatsApp ligando")
 	if err := w.Start(ctx, in); err != nil {
 		log.Fatal(err)
 	}
