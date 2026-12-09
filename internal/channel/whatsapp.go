@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"fmt"
 	"io"
+	"os"
 	"strings"
 
 	"go.mau.fi/whatsmeow"
@@ -35,6 +36,10 @@ func (w *WhatsApp) Open(ctx context.Context) (*store.Device, error) {
 	container := sqlstore.NewWithDB(db, "sqlite3", waLog.Noop)
 	if err := container.Upgrade(ctx); err != nil {
 		return nil, fmt.Errorf("armazenamento do WhatsApp: %w", err)
+	}
+	// O arquivo guarda as chaves do número: só o dono lê.
+	if err := os.Chmod(w.DBPath, 0o600); err != nil {
+		return nil, err
 	}
 	device, err := container.GetFirstDevice(ctx)
 	if err != nil {
