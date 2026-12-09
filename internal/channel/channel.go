@@ -1,0 +1,32 @@
+// Package channel define o contrato que todo canal de mensagem implementa.
+package channel
+
+import "context"
+
+// Attachment descreve um anexo. Só o texto é entregue hoje; o tipo já existe
+// para que imagem, áudio e documento entrem sem mudar o contrato.
+type Attachment struct {
+	Kind string // "image", "audio", "document"
+	MIME string
+	Name string
+}
+
+// Message é o que entra ou sai de um canal, sem interpretação.
+type Message struct {
+	ID          string
+	Channel     string // nome do canal de origem
+	From        string // identificador do remetente no canal
+	ReplyTo     string // ID da mensagem citada, vazio se não houver
+	Text        string
+	Attachments []Attachment
+	FromOwner   bool // true só para o dono; outros entram como notícia
+}
+
+// Channel é um canal de mensagem (WhatsApp, Telegram, e-mail...).
+type Channel interface {
+	Name() string
+	// Start recebe mensagens até ctx ser cancelado; cada uma vai para in.
+	Start(ctx context.Context, in chan<- Message) error
+	// Send envia uma mensagem para o destino e devolve o ID dela no canal.
+	Send(ctx context.Context, to string, m Message) (string, error)
+}

@@ -1,0 +1,6 @@
+# Segredos e estado local nunca entram no repositório.
+.env
+*.db
+*.db-journal
+data/
+bin/
