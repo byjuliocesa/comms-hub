@@ -24,12 +24,14 @@ type Sender interface {
 	Connected() bool
 }
 
-// Server atende os sistemas cadastrados.
+// Server atende os sistemas cadastrados. Cada sistema só usa o canal da própria conta
+// e só cita mensagens que essa conta recebeu.
 type Server struct {
-	Store   *store.Store
-	Channel Sender
-	// OwnerChat devolve o endereço de conversa do dono.
-	OwnerChat func(ctx context.Context) (string, error)
+	Store *store.Store
+	// Channels liga cada conta de roteamento ao seu canal. Conta de arquivo não entra.
+	Channels map[string]Sender
+	// OwnerChat devolve o endereço de conversa do dono na conta.
+	OwnerChat func(ctx context.Context, account string) (string, error)
 }
 
 // SendRequest é o corpo de POST /v1/send.
@@ -54,8 +56,23 @@ func (s *Server) Handler() http.Handler {
 	return mux
 }
 
+// health diz se o WhatsApp está conectado. Com o token de um sistema, responde pela conta dele;
+// sem token, como na versão 1: conectado se alguma conta de roteamento estiver.
 func (s *Server) health(w http.ResponseWriter, r *http.Request) {
-	writeJSON(w, http.StatusOK, map[string]any{"version": contract.Version, "whatsapp": s.Channel.Connected()})
+	out := map[string]any{"version": contract.Version}
+	token, _ := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
+	if sys, ok, _ := s.Store.SystemByToken(r.Context(), strings.TrimSpace(token)); ok {
+		ch := s.Channels[sys.Account]
+		out["account"] = sys.Account
+		out["whatsapp"] = ch != nil && ch.Connected()
+	} else {
+		up := false
+		for _, ch := range s.Channels {
+			up = up || ch.Connected()
+		}
+		out["whatsapp"] = up
+	}
+	writeJSON(w, http.StatusOK, out)
 }
 
 func (s *Server) send(w http.ResponseWriter, r *http.Request) {
@@ -80,7 +97,8 @@ func (s *Server) send(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusBadRequest, "text vazio")
 		return
 	}
-	if !s.Channel.Connected() {
+	ch := s.Channels[sys.Account]
+	if ch == nil || !ch.Connected() {
 		fail(w, http.StatusServiceUnavailable, "WhatsApp desconectado")
 		return
 	}
@@ -89,7 +107,7 @@ func (s *Server) send(w http.ResponseWriter, r *http.Request) {
 	var to string
 	if req.ReplyTo != "" {
 		id := strings.TrimPrefix(req.ReplyTo, "whatsapp:")
-		got, found, err := s.Store.MessageByID(ctx, "whatsapp", id)
+		got, found, err := s.Store.MessageByID(ctx, sys.Account, id)
 		if err != nil {
 			fail(w, http.StatusInternalServerError, "erro interno")
 			return
@@ -100,20 +118,20 @@ func (s *Server) send(w http.ResponseWriter, r *http.Request) {
 		}
 		to, out.ReplyTo, out.QuoteText = got.Chat, id, got.Text
 	} else {
-		if to, err = s.OwnerChat(ctx); err != nil {
+		if to, err = s.OwnerChat(ctx, sys.Account); err != nil {
 			log.Printf("envio de %s: dono sem endereço: %v", sys.Name, err)
 			fail(w, http.StatusConflict, "dono não definido ou fora do WhatsApp")
 			return
 		}
 	}
 
-	id, err := s.Channel.Send(ctx, to, out)
+	id, err := ch.Send(ctx, to, out)
 	if err != nil {
 		log.Printf("envio de %s falhou: %v", sys.Name, err)
 		fail(w, http.StatusBadGateway, "o WhatsApp recusou o envio")
 		return
 	}
-	if err := s.Store.RememberSent(ctx, id, sys.Name); err != nil {
+	if err := s.Store.RememberSent(ctx, sys.Account, id, sys.Name); err != nil {
 		log.Printf("envio de %s: não guardou o id para o reply: %v", sys.Name, err)
 	}
 	log.Printf("mensagem de %s enviada", sys.Name)

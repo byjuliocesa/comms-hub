@@ -21,9 +21,14 @@ import (
 )
 
 // WhatsApp liga o hub a um número como dispositivo do WhatsApp Web.
-// A chave do dispositivo fica no arquivo SQLite DBPath.
+// A chave do dispositivo fica no arquivo SQLite DBPath; cada conta tem o seu.
 type WhatsApp struct {
 	DBPath string
+	// Account é o nome da conta no hub, usado no log e nas mensagens.
+	Account string
+	// Archive guarda tudo o que passa pelo número: as mensagens do próprio dono, as de grupos
+	// e o histórico que o celular envia. Conta em arquivo nunca responde nem roteia.
+	Archive bool
 
 	client *whatsmeow.Client
 }
@@ -56,7 +61,12 @@ func (w *WhatsApp) Paired() bool {
 }
 
 // Pair mostra o QR em out e espera o celular escanear. Vale para o primeiro vínculo.
+// Em conta de arquivo, pede ao celular o histórico completo; ele decide quanto manda.
+// Depois do "Pareado.", a conexão fica aberta para o histórico chegar: quem chamou desconecta.
 func (w *WhatsApp) Pair(ctx context.Context, out io.Writer, qrText func(io.Writer, string)) error {
+	if w.Archive {
+		store.DeviceProps.RequireFullSync = proto.Bool(true)
+	}
 	qr, err := w.client.GetQRChannel(ctx)
 	if err != nil {
 		return err
@@ -71,7 +81,6 @@ func (w *WhatsApp) Pair(ctx context.Context, out io.Writer, qrText func(io.Write
 			qrText(out, evt.Code)
 		case "success":
 			fmt.Fprintln(out, "Pareado.")
-			w.client.Disconnect()
 			return nil
 		default:
 			return fmt.Errorf("pareamento falhou: %s", evt.Event)
@@ -82,36 +91,97 @@ func (w *WhatsApp) Pair(ctx context.Context, out io.Writer, qrText func(io.Write
 
 func (w *WhatsApp) Name() string { return "whatsapp" }
 
-// Start conecta e envia para in cada mensagem de texto recebida.
+// Phone devolve o número pareado, só dígitos; vazio se não pareado.
+func (w *WhatsApp) Phone() string {
+	if !w.Paired() {
+		return ""
+	}
+	return w.client.Store.ID.User
+}
+
+// Logout desvincula o aparelho no celular. Precisa conectar para avisar o WhatsApp.
+func (w *WhatsApp) Logout(ctx context.Context) error {
+	if !w.Paired() {
+		return nil
+	}
+	if !w.client.IsConnected() {
+		if err := w.client.Connect(); err != nil {
+			return err
+		}
+	}
+	return w.client.Logout(ctx)
+}
+
+// Start conecta (se ainda não estiver) e envia para in cada mensagem recebida, até ctx acabar.
 func (w *WhatsApp) Start(ctx context.Context, in chan<- Message) error {
 	if !w.Paired() {
-		return fmt.Errorf("WhatsApp não pareado: rode `comms pair whatsapp` antes")
+		return fmt.Errorf("conta %s não pareada: rode `comms account pair %s`", w.Account, w.Account)
 	}
-	w.client.AddEventHandler(func(raw any) {
-		switch e := raw.(type) {
-		case *waEvents.Connected:
-			log.Print("whatsapp: conectado")
-		case *waEvents.Disconnected:
-			log.Print("whatsapp: desconectado; tentando de novo")
-		case *waEvents.LoggedOut:
-			log.Print("whatsapp: o celular desconectou este aparelho; pareie de novo")
-		case *waEvents.Message:
-			m, ok := incoming(e)
-			if !ok {
-				return
-			}
-			select {
-			case in <- m:
-			case <-ctx.Done():
-			}
+	w.Listen(ctx, in)
+	if !w.client.IsConnected() {
+		if err := w.client.Connect(); err != nil {
+			return err
 		}
-	})
-	if err := w.client.Connect(); err != nil {
-		return err
 	}
 	<-ctx.Done()
 	w.client.Disconnect()
 	return nil
+}
+
+// Listen passa a enviar para in cada mensagem recebida, sem conectar. Serve para ouvir desde o
+// pareamento: o histórico chega logo depois dele.
+func (w *WhatsApp) Listen(ctx context.Context, in chan<- Message) {
+	push := func(m Message) {
+		m.Account = w.Account
+		select {
+		case in <- m:
+		case <-ctx.Done():
+		}
+	}
+	w.client.AddEventHandler(func(raw any) {
+		switch e := raw.(type) {
+		case *waEvents.Connected:
+			log.Printf("%s: conectado", w.Account)
+		case *waEvents.Disconnected:
+			log.Printf("%s: desconectado; tentando de novo", w.Account)
+		case *waEvents.LoggedOut:
+			log.Printf("%s: o celular desconectou este aparelho; pareie de novo", w.Account)
+		case *waEvents.HistorySync:
+			if !w.Archive {
+				return
+			}
+			n := 0
+			for _, conv := range e.Data.GetConversations() {
+				chat, err := types.ParseJID(conv.GetID())
+				if err != nil {
+					continue
+				}
+				for _, h := range conv.GetMessages() {
+					ev, err := w.client.ParseWebMessage(chat, h.GetMessage())
+					if err != nil {
+						continue
+					}
+					if m, ok := incoming(ev, true); ok {
+						m.Old = true
+						push(m)
+						n++
+					}
+				}
+			}
+			log.Printf("%s: histórico recebido, %d mensagens de texto", w.Account, n)
+		case *waEvents.Message:
+			if m, ok := incoming(e, w.Archive); ok {
+				push(m)
+			}
+		}
+	})
+}
+
+// Disconnect fecha a conexão.
+func (w *WhatsApp) Disconnect() {
+	if w.client != nil {
+		w.client.Disconnect()
+	}
 }
 
 // Send envia texto para to: o Chat de uma mensagem recebida ou um número só com dígitos.
@@ -162,14 +232,19 @@ func (w *WhatsApp) Resolve(ctx context.Context, phone string) (string, error) {
 	return "", fmt.Errorf("o número %s não está no WhatsApp", Digits(phone))
 }
 
-// incoming converte uma mensagem direta de texto. Ignora grupos, reações e as do próprio número.
+// incoming converte uma mensagem de texto. Ignora reações e o status. Sem archive, fica só com as
+// mensagens diretas de outras pessoas; com archive, guarda também as do próprio número e as de grupos.
 // O remetente pode vir como LID (id interno do WhatsApp); nesse caso o número está em SenderAlt.
-func incoming(e *waEvents.Message) (Message, bool) {
+func incoming(e *waEvents.Message, archive bool) (Message, bool) {
 	info := e.Info
-	if info.IsFromMe || info.IsGroup || e.Message == nil || e.Message.GetReactionMessage() != nil {
+	if e.Message == nil || e.Message.GetReactionMessage() != nil || info.Chat.Server == types.BroadcastServer {
 		return Message{}, false
 	}
-	m := Message{ID: info.ID, Channel: "whatsapp", Chat: info.Chat.String(), At: info.Timestamp}
+	if !archive && (info.IsFromMe || info.IsGroup) {
+		return Message{}, false
+	}
+	m := Message{ID: info.ID, Channel: "whatsapp", Chat: info.Chat.String(), At: info.Timestamp,
+		FromMe: info.IsFromMe, Group: info.IsGroup}
 	switch {
 	case info.Sender.Server == types.DefaultUserServer:
 		m.From = info.Sender.User

@@ -21,16 +21,34 @@ Só o dono manda comandos. Mensagens de outras pessoas viram notícia, nunca ord
 
 ```bash
 go build -o bin/comms ./cmd/comms
-./bin/comms pair whatsapp                                     # mostra o QR; escaneie no celular
+./bin/comms account add agente                                # liga um número que roteia (mostra o QR)
+./bin/comms account add pessoal --mode archive                # liga um número só para guardar
+./bin/comms account list                                      # contas, números e mensagens guardadas
 ./bin/comms owner 5571999999999                               # só o dono manda comandos
-./bin/comms system add orla --tag Orla --url http://127.0.0.1:4410/hub   # mostra o token uma vez
-./bin/comms system list
-./bin/comms news orla                                         # quem recebe mensagens de outras pessoas
-./bin/comms status                                            # pareamento, dono, sistemas e fila
-./bin/comms serve                                             # roda o hub
+./bin/comms system add orla --account agente --tag Orla --url http://127.0.0.1:4410/hub
+./bin/comms rule add 5571900000000 --system orla --label Work # um número vai a um sistema como [Work]
+./bin/comms news agente orla                                  # quem recebe mensagens de outras pessoas
+./bin/comms export pessoal --minhas > minhas.jsonl            # o que o próprio número escreveu
+./bin/comms status
+./bin/comms serve                                             # roda o hub com todas as contas
 ```
 
-Dados (chaves do WhatsApp e `hub.db`) ficam em `~/.local/share/comms-hub` ou em `$COMMS_DATA`, legíveis só pelo dono.
+Dados ficam em `~/.local/share/comms-hub` (ou `$COMMS_DATA`), legíveis só pelo dono:
+`hub.db` e uma chave por conta em `accounts/<conta>.db`.
+
+## Contas
+
+Cada número de WhatsApp é uma conta, num de dois modos:
+
+| Modo | O que faz |
+|---|---|
+| `route` | Roteia: o dono fala com os sistemas pela tag ou pelo reply; outras pessoas viram notícia. Aceita sistemas. |
+| `archive` | Só guarda o que passa pelo número, inclusive o que o próprio número escreve, grupos e o histórico que o celular manda ao parear. Nunca responde e não aceita sistemas. |
+
+Isolamento: cada sistema, regra, mensagem e envio pertence a uma conta. Um sistema só escreve pelo
+número da conta dele e só cita mensagens que essa conta recebeu. Conta de arquivo não tem sistemas,
+então nenhum sistema lê as mensagens dela. `comms account rm <conta> --confirmar` desliga o aparelho
+no celular e apaga as mensagens guardadas da conta.
 
 ## Contrato com os sistemas (versão 1)
 
@@ -71,7 +89,7 @@ O hub faz `POST` no endereço do sistema com `Authorization: Bearer <token>` e `
 - `{"text": "...", "reply_to": "whatsapp:<id>"}` responde, citando, uma mensagem recebida (ex.: uma notícia).
 - Erros: `401` token, `400` corpo, `404` `reply_to` desconhecido, `409` dono sem endereço,
   `503` WhatsApp desconectado, `502` envio recusado.
-- `GET /v1/health` diz se o WhatsApp está conectado.
+- `GET /v1/health` diz se o WhatsApp está conectado: com o token, o da conta do sistema; sem token, se alguma conta de roteamento está.
 
 ## Serviço
 
@@ -93,8 +111,9 @@ go test ./...
 - [x] (a) canal WhatsApp: eco validado de ponta a ponta
 - [x] (b) cadastro de sistemas e roteamento
 - [x] (c) envio dos sistemas para a pessoa
+- [x] várias contas, com modo de arquivo e isolamento
 - [ ] (d) saúde e aviso de falha
-- [ ] (e) migração do Orla
+- [x] (e) migração do Orla
 
 ## Segredos
 

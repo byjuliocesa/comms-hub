@@ -25,7 +25,11 @@ type Message struct {
 	Text        string
 	At          time.Time // quando o canal recebeu
 	Attachments []Attachment
-	FromOwner   bool // true só para o dono; outros entram como notícia
+	FromOwner   bool   // true só para o dono; outros entram como notícia
+	Account     string // conta do hub que recebeu
+	FromMe      bool   // escrita pelo próprio número (só em conta de arquivo)
+	Group       bool   // veio de um grupo (só em conta de arquivo)
+	Old         bool   // veio do histórico que o celular enviou
 }
 
 // Channel é um canal de mensagem (WhatsApp, Telegram, e-mail...).

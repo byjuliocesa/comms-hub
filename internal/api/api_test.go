@@ -34,11 +34,17 @@ func setup(t *testing.T) (*httptest.Server, *fakeChannel, *store.Store) {
 	}
 	t.Cleanup(func() { st.Close() })
 	ctx := context.Background()
-	_ = st.AddSystem(ctx, store.System{Name: "orla", Tag: "Orla", URL: "http://x", Token: "tok"})
-	_, _ = st.SaveMessage(ctx, channel.Message{ID: "IN1", Channel: "whatsapp", From: "5511", Chat: "5511@s.whatsapp.net", Text: "pergunta"}, "news", "orla")
+	_ = st.AddAccount(ctx, store.Account{Name: "agente", Mode: store.ModeRoute})
+	_ = st.AddAccount(ctx, store.Account{Name: "trabalho", Mode: store.ModeRoute})
+	if err := st.AddSystem(ctx, store.System{Name: "orla", Account: "agente", Tag: "Orla", URL: "http://x", Token: "tok"}); err != nil {
+		t.Fatal(err)
+	}
+	_, _ = st.SaveMessage(ctx, channel.Message{Account: "agente", ID: "IN1", Channel: "whatsapp", From: "5511", Chat: "5511@s.whatsapp.net", Text: "pergunta"}, "news", "orla")
+	// Mensagem de outra conta: o sistema da conta agente não pode citá-la.
+	_, _ = st.SaveMessage(ctx, channel.Message{Account: "trabalho", ID: "OUTRA", Channel: "whatsapp", From: "5522", Chat: "5522@s.whatsapp.net", Text: "segredo"}, "news", "")
 	ch := &fakeChannel{up: true}
-	srv := httptest.NewServer((&Server{Store: st, Channel: ch, OwnerChat: func(context.Context) (string, error) {
-		return "dono@s.whatsapp.net", nil
+	srv := httptest.NewServer((&Server{Store: st, Channels: map[string]Sender{"agente": ch}, OwnerChat: func(_ context.Context, acc string) (string, error) {
+		return "dono-" + acc + "@s.whatsapp.net", nil
 	}}).Handler())
 	t.Cleanup(srv.Close)
 	return srv, ch, st
@@ -66,10 +72,10 @@ func TestSendToOwnerAddsTagAndRemembers(t *testing.T) {
 	if code != 200 || out["id"] != "WA1" {
 		t.Fatalf("code=%d out=%v", code, out)
 	}
-	if ch.to[0] != "dono@s.whatsapp.net" || ch.sent[0].Text != "[Orla] build quebrou" {
+	if ch.to[0] != "dono-agente@s.whatsapp.net" || ch.sent[0].Text != "[Orla] build quebrou" {
 		t.Fatalf("enviado para %q: %+v", ch.to[0], ch.sent[0])
 	}
-	if sys, ok, _ := st.SentBy(context.Background(), "WA1"); !ok || sys != "orla" {
+	if sys, ok, _ := st.SentBy(context.Background(), "agente", "WA1"); !ok || sys != "orla" {
 		t.Fatalf("SentBy = %q %v", sys, ok)
 	}
 }
@@ -97,6 +103,7 @@ func TestSendErrors(t *testing.T) {
 		{"tok", `nada`, 400},
 		{"tok", `{"text":"   "}`, 400},
 		{"tok", `{"text":"x","reply_to":"whatsapp:NAO"}`, 404},
+		{"tok", `{"text":"x","reply_to":"whatsapp:OUTRA"}`, 404}, // mensagem de outra conta
 	} {
 		if code, _ := post(t, srv.URL, tt.token, tt.body); code != tt.want {
 			t.Errorf("token=%q body=%s: code=%d, want %d", tt.token, tt.body, code, tt.want)
@@ -115,5 +122,33 @@ func TestClip(t *testing.T) {
 	long := strings.Repeat("é", MaxText+10)
 	if got := []rune(clip(long)); len(got) != MaxText+1 {
 		t.Fatalf("len = %d", len(got))
+	}
+}
+
+func TestHealthKeepsV1AnswerWithoutToken(t *testing.T) {
+	srv, ch, _ := setup(t)
+	get := func(token string) map[string]any {
+		req, _ := http.NewRequest(http.MethodGet, srv.URL+"/v1/health", nil)
+		if token != "" {
+			req.Header.Set("Authorization", "Bearer "+token)
+		}
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		var out map[string]any
+		_ = json.NewDecoder(resp.Body).Decode(&out)
+		return out
+	}
+	if out := get(""); out["whatsapp"] != true || out["account"] != nil {
+		t.Fatalf("sem token = %v", out)
+	}
+	if out := get("tok"); out["whatsapp"] != true || out["account"] != "agente" {
+		t.Fatalf("com token = %v", out)
+	}
+	ch.up = false
+	if out := get(""); out["whatsapp"] != false {
+		t.Fatalf("desconectado sem token = %v", out)
 	}
 }

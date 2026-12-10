@@ -57,7 +57,7 @@ func (w *Worker) Tick(ctx context.Context) error {
 	if err != nil || len(due) == 0 {
 		return err
 	}
-	systems, err := w.Store.Systems(ctx)
+	systems, err := w.Store.Systems(ctx, "")
 	if err != nil {
 		return err
 	}

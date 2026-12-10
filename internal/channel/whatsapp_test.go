@@ -41,7 +41,7 @@ func TestIncoming(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			m, ok := incoming(tt.ev)
+			m, ok := incoming(tt.ev, false)
 			if ok != tt.wantOK {
 				t.Fatalf("ok = %v, want %v", ok, tt.wantOK)
 			}
@@ -72,5 +72,21 @@ func TestSamePhone(t *testing.T) {
 		if got := SamePhone(tt.a, tt.b); got != tt.want {
 			t.Errorf("SamePhone(%q, %q) = %v, want %v", tt.a, tt.b, got, tt.want)
 		}
+	}
+}
+
+func TestIncomingArchiveKeepsOwnAndGroups(t *testing.T) {
+	me := phoneJID("557188880000")
+	group := types.NewJID("1203630", types.GroupServer)
+	plain := &waE2E.Message{Conversation: proto.String("oi")}
+	if m, ok := incoming(textEvent(types.MessageSource{Chat: me, Sender: me, IsFromMe: true}, plain), true); !ok || !m.FromMe {
+		t.Fatalf("própria: ok=%v %+v", ok, m)
+	}
+	if m, ok := incoming(textEvent(types.MessageSource{Chat: group, Sender: me, IsGroup: true}, plain), true); !ok || !m.Group {
+		t.Fatalf("grupo: ok=%v %+v", ok, m)
+	}
+	status := types.NewJID("status", types.BroadcastServer)
+	if _, ok := incoming(textEvent(types.MessageSource{Chat: status, Sender: me}, plain), true); ok {
+		t.Fatal("status entrou")
 	}
 }

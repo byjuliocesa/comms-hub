@@ -1,4 +1,4 @@
-// Comando comms: pareia o WhatsApp, cadastra sistemas e roda o hub.
+// Comando comms: liga números de WhatsApp ao hub, cadastra sistemas e roda o hub.
 package main
 
 import (
@@ -9,45 +9,49 @@ import (
 	"errors"
 	"flag"
 	"fmt"
-	"io"
 	"log"
-	"net/http"
 	"os"
+	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"strings"
 	"syscall"
 	"text/tabwriter"
-	"time"
 
-	"github.com/mdp/qrterminal/v3"
-
-	"github.com/byjuliocesa/comms-hub/internal/api"
 	"github.com/byjuliocesa/comms-hub/internal/channel"
-	"github.com/byjuliocesa/comms-hub/internal/contract"
-	"github.com/byjuliocesa/comms-hub/internal/deliver"
-	"github.com/byjuliocesa/comms-hub/internal/route"
 	"github.com/byjuliocesa/comms-hub/internal/store"
 )
 
 const usage = `uso:
-  comms pair whatsapp                          mostra o QR para parear o número
-  comms status                                 pareamento, dono, sistemas e fila
-  comms owner <número>                         define o dono (só ele manda comandos)
-  comms system add <nome> --tag <T> --url <U>  cadastra um sistema e mostra o token dele
-  comms system list                            lista os sistemas
-  comms system rm <nome>                       remove um sistema
+  comms status                                   contas, dono, sistemas e fila
+
+  comms account add <conta> [--mode route|archive]   liga um número (mostra o QR)
+  comms account list                             contas, números e quantas mensagens guardaram
+  comms account pair <conta>                     pareia de novo uma conta já criada
+  comms account rm <conta> --confirmar           desliga o número e apaga tudo da conta
+
+  comms owner <número>                           define o dono (só ele manda comandos)
+  comms system add <nome> --account <conta> --tag <T> --url <U>   cadastra um sistema e mostra o token
+  comms system list | comms system rm <nome>
   comms rule add <número> --system <S> --label <L>   mensagens desse número vão para S como [L]
   comms rule list | comms rule rm <número>
-  comms news <sistema>                         quem recebe mensagens de outras pessoas ("-" desliga)
-  comms serve [--listen 127.0.0.1:4420]        roda o hub e a API dos sistemas
+  comms news <conta> <sistema>                   quem recebe mensagens de outras pessoas ("-" desliga)
+  comms export <conta> [--minhas]                mensagens guardadas, uma por linha em JSON
+
+  comms serve [--listen 127.0.0.1:4420]          roda o hub e a API dos sistemas
+
+Modos de conta:
+  route    o hub roteia: o dono fala com sistemas pela tag ou pelo reply. Aceita sistemas.
+  archive  o hub só guarda o que passa pelo número, com o histórico. Nunca responde, nunca
+           entrega a sistemas, e nenhum sistema enxerga essas mensagens.
 
 <número>: só dígitos, com DDI (ex.: 5571999999999).
-Dados ficam em $COMMS_DATA (padrão: ~/.local/share/comms-hub).`
+Dados ficam em $COMMS_DATA (padrão: ~/.local/share/comms-hub), legíveis só pelo dono.`
 
 const (
 	keyOwner     = "owner"
-	keyOwnerChat = "owner_chat" // endereço do dono no WhatsApp, descoberto no primeiro envio
-	keyNews      = "news"
+	keyOwnerChat = "owner_chat:" // + conta: endereço do dono nela, descoberto no primeiro envio
+	keyNews      = "news:"       // + conta: sistema que recebe as mensagens de outras pessoas
 )
 
 func dataDir() string {
@@ -61,30 +65,52 @@ func dataDir() string {
 	return filepath.Join(home, ".local", "share", "comms-hub")
 }
 
-func ensureDir() string {
-	dir := dataDir()
+func ensureDir(parts ...string) string {
+	dir := filepath.Join(append([]string{dataDir()}, parts...)...)
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		log.Fatal(err)
 	}
 	return dir
 }
 
-func whatsappPath() string { return filepath.Join(ensureDir(), "whatsapp.db") }
+// accountPath é o arquivo com as chaves do número da conta.
+func accountPath(name string) string { return filepath.Join(ensureDir("accounts"), name+".db") }
 
-func openWhatsApp(ctx context.Context) *channel.WhatsApp {
-	w := &channel.WhatsApp{DBPath: whatsappPath()}
+func openAccount(ctx context.Context, a store.Account) *channel.WhatsApp {
+	w := &channel.WhatsApp{DBPath: accountPath(a.Name), Account: a.Name, Archive: a.Mode == store.ModeArchive}
 	if _, err := w.Open(ctx); err != nil {
 		log.Fatal(err)
 	}
 	return w
 }
 
-func openStore() *store.Store {
+// openStore abre o banco e traz o número da versão sem contas para a conta "agente".
+func openStore(ctx context.Context) *store.Store {
 	st, err := store.Open(filepath.Join(ensureDir(), "hub.db"))
 	if err != nil {
 		log.Fatal(err)
 	}
+	if err := adoptLegacy(ctx, st); err != nil {
+		log.Fatal(err)
+	}
 	return st
+}
+
+func adoptLegacy(ctx context.Context, st *store.Store) error {
+	old := filepath.Join(dataDir(), "whatsapp.db")
+	if _, err := os.Stat(old); err != nil {
+		return nil
+	}
+	if _, ok, err := st.GetAccount(ctx, store.LegacyAccount); err != nil || ok {
+		return err
+	}
+	for _, suf := range []string{"", "-wal", "-shm"} {
+		if err := os.Rename(old+suf, accountPath(store.LegacyAccount)+suf); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+	}
+	log.Printf("número da versão anterior movido para a conta %q", store.LegacyAccount)
+	return st.AddAccount(ctx, store.Account{Name: store.LegacyAccount, Mode: store.ModeRoute})
 }
 
 func fail(msg string) {
@@ -93,7 +119,6 @@ func fail(msg string) {
 }
 
 func main() {
-	log.SetFlags(log.LstdFlags)
 	if len(os.Args) < 2 {
 		fail(usage)
 	}
@@ -102,25 +127,15 @@ func main() {
 	args := os.Args[2:]
 
 	switch os.Args[1] {
-	case "pair":
-		if len(args) != 1 || args[0] != "whatsapp" {
-			fail(usage)
-		}
-		w := openWhatsApp(ctx)
-		if w.Paired() {
-			fmt.Println("Já pareado. Para parear de novo, desconecte o aparelho no celular e apague", whatsappPath())
-			return
-		}
-		if err := w.Pair(ctx, os.Stdout, showQR); err != nil {
-			log.Fatal(err)
-		}
 	case "status":
 		status(ctx)
+	case "account":
+		accountCmd(ctx, args)
 	case "owner":
 		if len(args) != 1 || channel.Digits(args[0]) == "" {
 			fail("uso: comms owner <número>")
 		}
-		st := openStore()
+		st := openStore(ctx)
 		defer st.Close()
 		if err := setOwner(ctx, st, args[0]); err != nil {
 			log.Fatal(err)
@@ -131,48 +146,63 @@ func main() {
 	case "rule":
 		ruleCmd(ctx, args)
 	case "news":
-		if len(args) != 1 {
-			fail("uso: comms news <sistema>   (ou \"-\" para só guardar)")
+		if len(args) != 2 {
+			fail("uso: comms news <conta> <sistema>   (\"-\" no lugar do sistema só guarda)")
 		}
-		newsCmd(ctx, args[0])
+		newsCmd(ctx, args[0], args[1])
+	case "export":
+		exportCmd(ctx, args)
 	case "serve":
 		fs := flag.NewFlagSet("serve", flag.ExitOnError)
 		owner := fs.String("owner", "", "define o dono antes de rodar (mesmo que `comms owner`)")
 		listen := fs.String("listen", "127.0.0.1:4420", "endereço da API dos sistemas")
 		_ = fs.Parse(args)
-		st := openStore()
+		st := openStore(ctx)
 		defer st.Close()
 		if *owner != "" {
 			if err := setOwner(ctx, st, *owner); err != nil {
 				log.Fatal(err)
 			}
 		}
-		serve(ctx, openWhatsApp(ctx), st, *listen)
+		serve(ctx, st, *listen)
 	default:
 		fail(usage)
 	}
 }
 
 func status(ctx context.Context) {
-	w := openWhatsApp(ctx)
-	if w.Paired() {
-		fmt.Println("WhatsApp: pareado")
-	} else {
-		fmt.Println("WhatsApp: não pareado (rode `comms pair whatsapp`)")
-	}
-	st := openStore()
+	st := openStore(ctx)
 	defer st.Close()
 	owner, _ := st.Setting(ctx, keyOwner)
 	if owner == "" {
 		owner = "não definido (rode `comms owner <número>`)"
 	}
 	fmt.Println("Dono:", owner)
-	news, _ := st.Setting(ctx, keyNews)
-	if news == "" {
-		news = "ninguém (só guardadas)"
+	accs, err := st.Accounts(ctx)
+	if err != nil {
+		log.Fatal(err)
 	}
-	fmt.Println("Mensagens de outras pessoas vão para:", news)
-	systems, err := st.Systems(ctx)
+	if len(accs) == 0 {
+		fmt.Println("Contas: nenhuma (rode `comms account add <conta>`)")
+	}
+	for _, a := range accs {
+		w := openAccount(ctx, a)
+		line := fmt.Sprintf("Conta %s (%s): ", a.Name, a.Mode)
+		if w.Paired() {
+			line += "pareada, número " + w.Phone()
+		} else {
+			line += "não pareada"
+		}
+		if a.Mode == store.ModeRoute {
+			news, _ := st.Setting(ctx, keyNews+a.Name)
+			if news == "" {
+				news = "ninguém"
+			}
+			line += "; mensagens de outros vão para " + news
+		}
+		fmt.Println(line)
+	}
+	systems, err := st.Systems(ctx, "")
 	if err != nil {
 		log.Fatal(err)
 	}
@@ -184,32 +214,55 @@ func status(ctx context.Context) {
 	fmt.Printf("Fila: %d pendentes, %d falharam\n", c.Pending, c.Failed)
 }
 
+// setOwner troca o dono e esquece o endereço do anterior em todas as contas.
+func setOwner(ctx context.Context, st *store.Store, number string) error {
+	if err := st.SetSetting(ctx, keyOwner, channel.Digits(number)); err != nil {
+		return err
+	}
+	accs, err := st.Accounts(ctx)
+	if err != nil {
+		return err
+	}
+	for _, a := range accs {
+		if err := st.SetSetting(ctx, keyOwnerChat+a.Name, ""); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 func systemCmd(ctx context.Context, args []string) {
 	if len(args) == 0 {
 		fail(usage)
 	}
-	st := openStore()
+	st := openStore(ctx)
 	defer st.Close()
 	switch args[0] {
 	case "add":
+		const u = "uso: comms system add <nome> --account <conta> --tag <T> --url <U>"
 		if len(args) < 2 {
-			fail("uso: comms system add <nome> --tag <T> --url <U>")
+			fail(u)
 		}
 		fs := flag.NewFlagSet("system add", flag.ExitOnError)
+		account := fs.String("account", "", "conta de roteamento por onde o sistema fala (padrão: a única que houver)")
 		tag := fs.String("tag", "", "tag curta, usada como [Tag] no começo da mensagem")
 		url := fs.String("url", "", "endereço onde o hub entrega as mensagens")
 		_ = fs.Parse(args[2:])
 		if *tag == "" || *url == "" {
-			fail("uso: comms system add <nome> --tag <T> --url <U>")
+			fail(u)
+		}
+		if *account == "" {
+			*account = onlyRouteAccount(ctx, st)
 		}
 		token := newToken()
-		if err := st.AddSystem(ctx, store.System{Name: args[1], Tag: *tag, URL: *url, Token: token}); err != nil {
+		if err := st.AddSystem(ctx, store.System{Name: args[1], Account: *account, Tag: *tag, URL: *url, Token: token}); err != nil {
 			fail(err.Error())
 		}
 		fmt.Println("Sistema cadastrado. Token (guarde no sistema; não aparece de novo):")
 		fmt.Println(token)
+		restartHint()
 	case "list":
-		systems, err := st.Systems(ctx)
+		systems, err := st.Systems(ctx, "")
 		if err != nil {
 			log.Fatal(err)
 		}
@@ -218,22 +271,25 @@ func systemCmd(ctx context.Context, args []string) {
 			return
 		}
 		tw := tabwriter.NewWriter(os.Stdout, 0, 2, 2, ' ', 0)
-		fmt.Fprintln(tw, "NOME\tTAG\tENDEREÇO")
+		fmt.Fprintln(tw, "NOME\tCONTA\tTAG\tENDEREÇO")
 		for _, s := range systems {
-			fmt.Fprintf(tw, "%s\t[%s]\t%s\n", s.Name, s.Tag, s.URL)
+			fmt.Fprintf(tw, "%s\t%s\t[%s]\t%s\n", s.Name, s.Account, s.Tag, s.URL)
 		}
 		tw.Flush()
 	case "rm":
 		if len(args) != 2 {
 			fail("uso: comms system rm <nome>")
 		}
+		systems, _ := st.Systems(ctx, "")
 		if err := st.RemoveSystem(ctx, args[1]); errors.Is(err, store.ErrNotFound) {
 			fail("sistema não encontrado")
 		} else if err != nil {
 			log.Fatal(err)
 		}
-		if news, _ := st.Setting(ctx, keyNews); news == args[1] {
-			_ = st.SetSetting(ctx, keyNews, "")
+		for _, s := range systems {
+			if news, _ := st.Setting(ctx, keyNews+s.Account); s.Name == args[1] && news == args[1] {
+				_ = st.SetSetting(ctx, keyNews+s.Account, "")
+			}
 		}
 		fmt.Println("Sistema removido.")
 	default:
@@ -241,11 +297,29 @@ func systemCmd(ctx context.Context, args []string) {
 	}
 }
 
+// onlyRouteAccount devolve a única conta de roteamento, ou pede --account.
+func onlyRouteAccount(ctx context.Context, st *store.Store) string {
+	accs, err := st.Accounts(ctx)
+	if err != nil {
+		log.Fatal(err)
+	}
+	var route []string
+	for _, a := range accs {
+		if a.Mode == store.ModeRoute {
+			route = append(route, a.Name)
+		}
+	}
+	if len(route) != 1 {
+		fail("diga a conta com --account (contas de roteamento: " + strings.Join(route, ", ") + ")")
+	}
+	return route[0]
+}
+
 func ruleCmd(ctx context.Context, args []string) {
 	if len(args) == 0 {
 		fail(usage)
 	}
-	st := openStore()
+	st := openStore(ctx)
 	defer st.Close()
 	switch args[0] {
 	case "add":
@@ -253,7 +327,7 @@ func ruleCmd(ctx context.Context, args []string) {
 			fail("uso: comms rule add <número> --system <S> --label <L>")
 		}
 		fs := flag.NewFlagSet("rule add", flag.ExitOnError)
-		sys := fs.String("system", "", "sistema que recebe")
+		sys := fs.String("system", "", "sistema que recebe; a regra vale na conta dele")
 		label := fs.String("label", "", "rótulo, vai como [L] no começo do texto")
 		_ = fs.Parse(args[2:])
 		if err := st.AddRule(ctx, store.Rule{Sender: args[1], System: *sys, Label: *label}); err != nil {
@@ -261,14 +335,14 @@ func ruleCmd(ctx context.Context, args []string) {
 		}
 		fmt.Println("Regra salva.")
 	case "list":
-		rules, err := st.Rules(ctx)
+		rules, err := st.Rules(ctx, "")
 		if err != nil {
 			log.Fatal(err)
 		}
 		tw := tabwriter.NewWriter(os.Stdout, 0, 2, 2, ' ', 0)
-		fmt.Fprintln(tw, "REMETENTE\tSISTEMA\tRÓTULO")
+		fmt.Fprintln(tw, "CONTA\tREMETENTE\tSISTEMA\tRÓTULO")
 		for _, r := range rules {
-			fmt.Fprintf(tw, "%s\t%s\t[%s]\n", r.Sender, r.System, r.Label)
+			fmt.Fprintf(tw, "%s\t%s\t%s\t[%s]\n", r.Account, r.Sender, r.System, r.Label)
 		}
 		tw.Flush()
 	case "rm":
@@ -286,13 +360,20 @@ func ruleCmd(ctx context.Context, args []string) {
 	}
 }
 
-func newsCmd(ctx context.Context, name string) {
-	st := openStore()
+func newsCmd(ctx context.Context, account, name string) {
+	st := openStore(ctx)
 	defer st.Close()
+	acc, ok, err := st.GetAccount(ctx, account)
+	if err != nil {
+		log.Fatal(err)
+	}
+	if !ok || acc.Mode != store.ModeRoute {
+		fail("conta de roteamento não encontrada")
+	}
 	if name == "-" {
 		name = ""
 	} else {
-		systems, err := st.Systems(ctx)
+		systems, err := st.Systems(ctx, account)
 		if err != nil {
 			log.Fatal(err)
 		}
@@ -301,21 +382,32 @@ func newsCmd(ctx context.Context, name string) {
 			found = found || s.Name == name
 		}
 		if !found {
-			fail("sistema não encontrado")
+			fail("sistema não encontrado nesta conta")
 		}
 	}
-	if err := st.SetSetting(ctx, keyNews, name); err != nil {
+	if err := st.SetSetting(ctx, keyNews+account, name); err != nil {
 		log.Fatal(err)
 	}
 	fmt.Println("Feito.")
 }
 
-// setOwner troca o dono e esquece o endereço do anterior.
-func setOwner(ctx context.Context, st *store.Store, number string) error {
-	if err := st.SetSetting(ctx, keyOwner, channel.Digits(number)); err != nil {
-		return err
+func exportCmd(ctx context.Context, args []string) {
+	if len(args) == 0 {
+		fail("uso: comms export <conta> [--minhas]")
 	}
-	return st.SetSetting(ctx, keyOwnerChat, "")
+	fs := flag.NewFlagSet("export", flag.ExitOnError)
+	mine := fs.Bool("minhas", false, "só as mensagens escritas pelo próprio número")
+	_ = fs.Parse(args[1:])
+	st := openStore(ctx)
+	defer st.Close()
+	if _, ok, err := st.GetAccount(ctx, args[0]); err != nil || !ok {
+		fail("conta não encontrada")
+	}
+	enc := json.NewEncoder(os.Stdout)
+	enc.SetEscapeHTML(false)
+	if err := st.Messages(ctx, args[0], *mine, func(m store.Stored) error { return enc.Encode(m) }); err != nil {
+		log.Fatal(err)
+	}
 }
 
 func newToken() string {
@@ -326,132 +418,20 @@ func newToken() string {
 	return base64.RawURLEncoding.EncodeToString(b)
 }
 
-func serve(ctx context.Context, w *channel.WhatsApp, st *store.Store, listen string) {
-	if !w.Paired() {
-		log.Fatal("WhatsApp não pareado: rode `comms pair whatsapp` antes")
+// restartService reinicia o serviço do hub, se ele estiver rodando, para ele ver a mudança.
+func restartService() {
+	if exec.Command("systemctl", "--user", "is-active", "--quiet", "comms-hub").Run() != nil {
+		return
 	}
-	if owner, _ := st.Setting(ctx, keyOwner); owner == "" {
-		log.Fatal("dono não definido: rode `comms owner <número>` antes")
+	if err := exec.Command("systemctl", "--user", "restart", "comms-hub").Run(); err != nil {
+		fmt.Println("Não consegui reiniciar o serviço; rode: systemctl --user restart comms-hub")
+		return
 	}
-	go deliver.New(st).Run(ctx)
-
-	srv := &http.Server{
-		Addr:              listen,
-		ReadHeaderTimeout: 5 * time.Second,
-		Handler: (&api.Server{
-			Store:   st,
-			Channel: w,
-			OwnerChat: func(ctx context.Context) (string, error) {
-				return ownerChat(ctx, st, w)
-			},
-		}).Handler(),
-	}
-	go func() {
-		<-ctx.Done()
-		sctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer cancel()
-		_ = srv.Shutdown(sctx)
-	}()
-	go func() {
-		log.Printf("API dos sistemas em http://%s", listen)
-		if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
-			log.Fatalf("API: %v", err)
-		}
-	}()
-
-	in := make(chan channel.Message)
-	go func() {
-		for m := range in {
-			if err := handle(ctx, w, st, m); err != nil {
-				log.Printf("mensagem não tratada: %v", err)
-			}
-		}
-	}()
-	log.Print("hub ligando")
-	if err := w.Start(ctx, in); err != nil {
-		log.Fatal(err)
-	}
+	fmt.Println("Serviço do hub reiniciado.")
 }
 
-// ownerChat devolve o endereço do dono, perguntando ao WhatsApp na primeira vez.
-func ownerChat(ctx context.Context, st *store.Store, w *channel.WhatsApp) (string, error) {
-	if chat, err := st.Setting(ctx, keyOwnerChat); err != nil || chat != "" {
-		return chat, err
+func restartHint() {
+	if exec.Command("systemctl", "--user", "is-active", "--quiet", "comms-hub").Run() == nil {
+		fmt.Println("O serviço já está rodando: a mudança vale na hora para roteamento e API.")
 	}
-	owner, err := st.Setting(ctx, keyOwner)
-	if err != nil {
-		return "", err
-	}
-	if owner == "" {
-		return "", api.ErrNoOwner
-	}
-	chat, err := w.Resolve(ctx, owner)
-	if err != nil {
-		return "", err
-	}
-	return chat, st.SetSetting(ctx, keyOwnerChat, chat)
-}
-
-// replier envia uma resposta do próprio hub na conversa de origem.
-type replier interface {
-	Send(ctx context.Context, to string, m channel.Message) (string, error)
-}
-
-// handle roteia, guarda e enfileira uma mensagem recebida. Não registra o conteúdo no log.
-func handle(ctx context.Context, w replier, st *store.Store, m channel.Message) error {
-	owner, err := st.Setting(ctx, keyOwner)
-	if err != nil {
-		return err
-	}
-	news, err := st.Setting(ctx, keyNews)
-	if err != nil {
-		return err
-	}
-	systems, err := st.Systems(ctx)
-	if err != nil {
-		return err
-	}
-	rules, err := st.Rules(ctx)
-	if err != nil {
-		return err
-	}
-	d := route.Decide(route.Input{
-		Rules:   rules,
-		Msg:     m,
-		Owner:   channel.SamePhone(m.From, owner),
-		Systems: systems,
-		SentBy: func(id string) (string, bool) {
-			sys, ok, _ := st.SentBy(ctx, id)
-			return sys, ok
-		},
-		News: news,
-	})
-	isNew, err := st.SaveMessage(ctx, m, d.Kind, d.System)
-	if err != nil {
-		return err
-	}
-	if !isNew {
-		return nil // o canal reentregou uma mensagem já tratada
-	}
-	switch {
-	case d.AskTag:
-		log.Print("mensagem do dono sem destino; pedindo a tag")
-		_, err = w.Send(ctx, m.Chat, channel.Message{Text: route.AskTagText(systems)})
-		return err
-	case d.System == "":
-		log.Print("mensagem de outra pessoa guardada")
-		return nil
-	}
-	ev := contract.FromMessage(m, d.Kind, d.Text)
-	ev.Label = d.Label
-	body, err := json.Marshal(ev)
-	if err != nil {
-		return err
-	}
-	log.Printf("mensagem (%s, por %s) para %s", d.Kind, d.Reason, d.System)
-	return st.Enqueue(ctx, d.System, body)
-}
-
-func showQR(out io.Writer, code string) {
-	qrterminal.GenerateHalfBlock(code, qrterminal.L, out)
 }

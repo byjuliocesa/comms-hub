@@ -22,7 +22,8 @@ func setup(t *testing.T, h http.HandlerFunc) (*Worker, *store.Store) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { st.Close() })
-	if err := st.AddSystem(context.Background(), store.System{Name: "orla", Tag: "Orla", URL: srv.URL, Token: "segredo"}); err != nil {
+	_ = st.AddAccount(context.Background(), store.Account{Name: "agente", Mode: store.ModeRoute})
+	if err := st.AddSystem(context.Background(), store.System{Name: "orla", Account: "agente", Tag: "Orla", URL: srv.URL, Token: "segredo"}); err != nil {
 		t.Fatal(err)
 	}
 	return New(st), st
