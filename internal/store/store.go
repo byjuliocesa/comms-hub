@@ -81,6 +81,11 @@ CREATE TABLE IF NOT EXISTS deliveries (
 	last_error TEXT NOT NULL DEFAULT '',
 	created_at INTEGER NOT NULL
 );
+CREATE TABLE IF NOT EXISTS sender_rules (
+	sender TEXT PRIMARY KEY,
+	system TEXT NOT NULL,
+	label  TEXT NOT NULL
+);
 CREATE INDEX IF NOT EXISTS deliveries_due ON deliveries (status, next_at);
 `
 
@@ -303,4 +308,66 @@ func (s *Store) MessageByID(ctx context.Context, channelName, id string) (Receiv
 		return Received{}, false, nil
 	}
 	return r, err == nil, err
+}
+
+// Rule manda as mensagens de um remetente para um sistema, com um rótulo.
+// Elas continuam sendo notícia: só o dono manda comandos.
+type Rule struct {
+	Sender string // número, só dígitos
+	System string
+	Label  string // vai como [Label] no começo do texto e no campo label do evento
+}
+
+// AddRule cria ou troca a regra de um remetente.
+func (s *Store) AddRule(ctx context.Context, r Rule) error {
+	r.Sender = channel.Digits(r.Sender)
+	r.Label = strings.Trim(strings.TrimSpace(r.Label), "[]")
+	if r.Sender == "" {
+		return fmt.Errorf("número inválido")
+	}
+	if !validTag.MatchString(r.Label) {
+		return fmt.Errorf("rótulo inválido: use letras, números, - ou _ (até 32)")
+	}
+	var n int
+	if err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM systems WHERE name = ?`, r.System).Scan(&n); err != nil {
+		return err
+	}
+	if n == 0 {
+		return fmt.Errorf("sistema %q não cadastrado", r.System)
+	}
+	_, err := s.db.ExecContext(ctx,
+		`INSERT INTO sender_rules (sender, system, label) VALUES (?, ?, ?)
+		 ON CONFLICT(sender) DO UPDATE SET system = excluded.system, label = excluded.label`,
+		r.Sender, r.System, r.Label)
+	return err
+}
+
+// Rules lista as regras por remetente.
+func (s *Store) Rules(ctx context.Context) ([]Rule, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT sender, system, label FROM sender_rules ORDER BY sender`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []Rule
+	for rows.Next() {
+		var r Rule
+		if err := rows.Scan(&r.Sender, &r.System, &r.Label); err != nil {
+			return nil, err
+		}
+		out = append(out, r)
+	}
+	return out, rows.Err()
+}
+
+// RemoveRule apaga a regra de um remetente.
+func (s *Store) RemoveRule(ctx context.Context, sender string) error {
+	res, err := s.db.ExecContext(ctx, `DELETE FROM sender_rules WHERE sender = ?`, channel.Digits(sender))
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return ErrNotFound
+	}
+	return nil
 }

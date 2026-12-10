@@ -53,6 +53,7 @@ O hub faz `POST` no endereço do sistema com `Authorization: Bearer <token>` e `
 ```
 
 - `kind`: `command` vem do dono; `news` vem de outra pessoa e nunca é ordem.
+- `label`: presente quando a mensagem veio de um remetente com regra (`comms rule add`); o texto começa com `[label]`.
 - `id` é estável: o sistema deve ignorar um `id` que já recebeu.
 - Qualquer `2xx` confirma. Outra resposta ou falta de resposta gera nova tentativa: 5 s, 10 s, 20 s... até 10 min, no máximo 10 vezes.
 - Campos novos podem aparecer; ignore os desconhecidos. Mudar ou tirar campo exige versão nova.

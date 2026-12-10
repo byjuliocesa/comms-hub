@@ -33,7 +33,8 @@ type Event struct {
 	Channel     string       `json:"channel"`
 	From        string       `json:"from"`
 	Chat        string       `json:"chat"`
-	Text        string       `json:"text"` // sem a tag
+	Text        string       `json:"text"`            // sem a tag do dono; com [Label] quando veio por regra de remetente
+	Label       string       `json:"label,omitempty"` // rótulo da regra do remetente (ex.: "Work")
 	ReplyTo     string       `json:"reply_to,omitempty"`
 	Attachments []Attachment `json:"attachments"`
 	ReceivedAt  time.Time    `json:"received_at"`

@@ -36,6 +36,8 @@ const usage = `uso:
   comms system add <nome> --tag <T> --url <U>  cadastra um sistema e mostra o token dele
   comms system list                            lista os sistemas
   comms system rm <nome>                       remove um sistema
+  comms rule add <número> --system <S> --label <L>   mensagens desse número vão para S como [L]
+  comms rule list | comms rule rm <número>
   comms news <sistema>                         quem recebe mensagens de outras pessoas ("-" desliga)
   comms serve [--listen 127.0.0.1:4420]        roda o hub e a API dos sistemas
 
@@ -126,6 +128,8 @@ func main() {
 		fmt.Println("Dono definido.")
 	case "system":
 		systemCmd(ctx, args)
+	case "rule":
+		ruleCmd(ctx, args)
 	case "news":
 		if len(args) != 1 {
 			fail("uso: comms news <sistema>   (ou \"-\" para só guardar)")
@@ -232,6 +236,51 @@ func systemCmd(ctx context.Context, args []string) {
 			_ = st.SetSetting(ctx, keyNews, "")
 		}
 		fmt.Println("Sistema removido.")
+	default:
+		fail(usage)
+	}
+}
+
+func ruleCmd(ctx context.Context, args []string) {
+	if len(args) == 0 {
+		fail(usage)
+	}
+	st := openStore()
+	defer st.Close()
+	switch args[0] {
+	case "add":
+		if len(args) < 2 {
+			fail("uso: comms rule add <número> --system <S> --label <L>")
+		}
+		fs := flag.NewFlagSet("rule add", flag.ExitOnError)
+		sys := fs.String("system", "", "sistema que recebe")
+		label := fs.String("label", "", "rótulo, vai como [L] no começo do texto")
+		_ = fs.Parse(args[2:])
+		if err := st.AddRule(ctx, store.Rule{Sender: args[1], System: *sys, Label: *label}); err != nil {
+			fail(err.Error())
+		}
+		fmt.Println("Regra salva.")
+	case "list":
+		rules, err := st.Rules(ctx)
+		if err != nil {
+			log.Fatal(err)
+		}
+		tw := tabwriter.NewWriter(os.Stdout, 0, 2, 2, ' ', 0)
+		fmt.Fprintln(tw, "REMETENTE\tSISTEMA\tRÓTULO")
+		for _, r := range rules {
+			fmt.Fprintf(tw, "%s\t%s\t[%s]\n", r.Sender, r.System, r.Label)
+		}
+		tw.Flush()
+	case "rm":
+		if len(args) != 2 {
+			fail("uso: comms rule rm <número>")
+		}
+		if err := st.RemoveRule(ctx, args[1]); errors.Is(err, store.ErrNotFound) {
+			fail("regra não encontrada")
+		} else if err != nil {
+			log.Fatal(err)
+		}
+		fmt.Println("Regra removida.")
 	default:
 		fail(usage)
 	}
@@ -362,7 +411,12 @@ func handle(ctx context.Context, w replier, st *store.Store, m channel.Message) 
 	if err != nil {
 		return err
 	}
+	rules, err := st.Rules(ctx)
+	if err != nil {
+		return err
+	}
 	d := route.Decide(route.Input{
+		Rules:   rules,
 		Msg:     m,
 		Owner:   channel.SamePhone(m.From, owner),
 		Systems: systems,
@@ -388,7 +442,9 @@ func handle(ctx context.Context, w replier, st *store.Store, m channel.Message) 
 		log.Print("mensagem de outra pessoa guardada")
 		return nil
 	}
-	body, err := json.Marshal(contract.FromMessage(m, d.Kind, d.Text))
+	ev := contract.FromMessage(m, d.Kind, d.Text)
+	ev.Label = d.Label
+	body, err := json.Marshal(ev)
 	if err != nil {
 		return err
 	}

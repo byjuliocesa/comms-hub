@@ -82,3 +82,24 @@ func TestAskTagText(t *testing.T) {
 		t.Fatalf("com sistemas: %q", got)
 	}
 }
+
+func TestSenderRule(t *testing.T) {
+	rules := []store.Rule{{Sender: "557191862382", System: "orla", Label: "Work"}}
+	in := Input{Msg: channel.Message{From: "5571991862382", Text: "card novo"}, Systems: systems, Rules: rules, News: "orbit"}
+	got := Decide(in)
+	want := Decision{System: "orla", Kind: contract.KindNews, Text: "[Work] card novo", Label: "Work", Reason: "remetente"}
+	if got != want {
+		t.Fatalf("got %+v, want %+v", got, want)
+	}
+	// O dono nunca cai na regra, mesmo se o número coincidir.
+	in.Owner = true
+	if got := Decide(in); got.Kind != contract.KindCommand {
+		t.Fatalf("dono virou notícia: %+v", got)
+	}
+	// Regra para sistema removido cai no destino de notícias.
+	in.Owner = false
+	in.Rules = []store.Rule{{Sender: "557191862382", System: "antigo", Label: "Work"}}
+	if got := Decide(in); got.System != "orbit" || got.Reason != "noticia" {
+		t.Fatalf("regra órfã: %+v", got)
+	}
+}

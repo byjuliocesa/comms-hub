@@ -131,3 +131,25 @@ func TestQueue(t *testing.T) {
 		t.Fatalf("counts = %+v", c)
 	}
 }
+
+func TestRules(t *testing.T) {
+	st, _ := open(t)
+	ctx := context.Background()
+	if err := st.AddRule(ctx, Rule{Sender: "+55 71 9186-2382", System: "orla", Label: "Work"}); err == nil {
+		t.Fatal("aceitou regra para sistema não cadastrado")
+	}
+	_ = st.AddSystem(ctx, System{Name: "orla", Tag: "Orla", URL: "http://x", Token: "t"})
+	if err := st.AddRule(ctx, Rule{Sender: "+55 71 9186-2382", System: "orla", Label: "[Work]"}); err != nil {
+		t.Fatal(err)
+	}
+	rules, _ := st.Rules(ctx)
+	if len(rules) != 1 || rules[0].Sender != "557191862382" || rules[0].Label != "Work" {
+		t.Fatalf("rules = %+v", rules)
+	}
+	if err := st.RemoveRule(ctx, "557191862382"); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.RemoveRule(ctx, "557191862382"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("err = %v", err)
+	}
+}

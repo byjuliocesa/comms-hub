@@ -16,7 +16,8 @@ type Decision struct {
 	Kind   string // contract.KindCommand ou contract.KindNews
 	Text   string // texto a entregar, sem a tag
 	AskTag bool   // o hub deve pedir a tag ao dono
-	Reason string // para o log: reply, tag, sem-tag, noticia, guardada
+	Label  string // rótulo da regra do remetente, se houver
+	Reason string // para o log: reply, tag, sem-tag, remetente, noticia, guardada
 }
 
 // Input reúne o que o roteamento precisa saber.
@@ -28,6 +29,8 @@ type Input struct {
 	SentBy func(messageID string) (string, bool)
 	// News é o sistema que recebe as mensagens de outras pessoas; vazio só guarda.
 	News string
+	// Rules manda remetentes conhecidos a um sistema, antes de News.
+	Rules []store.Rule
 }
 
 var leadingTag = regexp.MustCompile(`^\s*\[([^\]\s]{1,32})\]\s*`)
@@ -36,6 +39,11 @@ var leadingTag = regexp.MustCompile(`^\s*\[([^\]\s]{1,32})\]\s*`)
 // Mensagem de outra pessoa vai como notícia para News, nunca como comando.
 func Decide(in Input) Decision {
 	if !in.Owner {
+		for _, r := range in.Rules {
+			if channel.SamePhone(in.Msg.From, r.Sender) && registered(in.Systems, r.System) {
+				return Decision{System: r.System, Kind: contract.KindNews, Text: "[" + r.Label + "] " + in.Msg.Text, Label: r.Label, Reason: "remetente"}
+			}
+		}
 		if in.News != "" && registered(in.Systems, in.News) {
 			return Decision{System: in.News, Kind: contract.KindNews, Text: in.Msg.Text, Reason: "noticia"}
 		}
