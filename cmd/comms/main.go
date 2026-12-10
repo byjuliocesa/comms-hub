@@ -77,11 +77,32 @@ func ensureDir(parts ...string) string {
 func accountPath(name string) string { return filepath.Join(ensureDir("accounts"), name+".db") }
 
 func openAccount(ctx context.Context, a store.Account) *channel.WhatsApp {
-	w := &channel.WhatsApp{DBPath: accountPath(a.Name), Account: a.Name, Archive: a.Mode == store.ModeArchive}
-	if _, err := w.Open(ctx); err != nil {
+	w, err := tryOpenAccount(ctx, a)
+	if err != nil {
 		log.Fatal(err)
 	}
 	return w
+}
+
+// tryOpenAccount abre a conta sem encerrar o programa: em listagens, uma conta ocupada
+// não pode esconder as outras.
+func tryOpenAccount(ctx context.Context, a store.Account) (*channel.WhatsApp, error) {
+	w := &channel.WhatsApp{DBPath: accountPath(a.Name), Account: a.Name, Archive: a.Mode == store.ModeArchive}
+	_, err := w.Open(ctx)
+	return w, err
+}
+
+// phoneOf descreve o número da conta para listagens.
+func phoneOf(ctx context.Context, a store.Account) string {
+	w, err := tryOpenAccount(ctx, a)
+	switch {
+	case err != nil:
+		return "ocupada, tente de novo"
+	case w.Paired():
+		return w.Phone()
+	default:
+		return "não pareada"
+	}
 }
 
 // openStore abre o banco e traz o número da versão sem contas para a conta "agente".
@@ -186,13 +207,7 @@ func status(ctx context.Context) {
 		fmt.Println("Contas: nenhuma (rode `comms account add <conta>`)")
 	}
 	for _, a := range accs {
-		w := openAccount(ctx, a)
-		line := fmt.Sprintf("Conta %s (%s): ", a.Name, a.Mode)
-		if w.Paired() {
-			line += "pareada, número " + w.Phone()
-		} else {
-			line += "não pareada"
-		}
+		line := fmt.Sprintf("Conta %s (%s): número %s", a.Name, a.Mode, phoneOf(ctx, a))
 		if a.Mode == store.ModeRoute {
 			news, _ := st.Setting(ctx, keyNews+a.Name)
 			if news == "" {

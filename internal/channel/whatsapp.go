@@ -35,7 +35,8 @@ type WhatsApp struct {
 
 // Open abre o arquivo de chaves e prepara o cliente (sem conectar).
 func (w *WhatsApp) Open(ctx context.Context) (*store.Device, error) {
-	db, err := sql.Open("sqlite", "file:"+w.DBPath+"?_pragma=foreign_keys(1)&_pragma=busy_timeout(5000)")
+	// WAL deixa outro processo (comms account list, status) ler enquanto o serviço grava.
+	db, err := sql.Open("sqlite", "file:"+w.DBPath+"?_pragma=foreign_keys(1)&_pragma=busy_timeout(10000)&_pragma=journal_mode(WAL)")
 	if err != nil {
 		return nil, err
 	}

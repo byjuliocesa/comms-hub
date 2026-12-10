@@ -73,11 +73,7 @@ func accountCmd(ctx context.Context, args []string) {
 		tw := tabwriter.NewWriter(os.Stdout, 0, 2, 2, ' ', 0)
 		fmt.Fprintln(tw, "CONTA\tMODO\tNÚMERO\tSISTEMAS\tMENSAGENS\tMINHAS")
 		for _, a := range accs {
-			w := openAccount(ctx, a)
-			phone := w.Phone()
-			if phone == "" {
-				phone = "não pareada"
-			}
+			phone := phoneOf(ctx, a)
 			systems, _ := st.Systems(ctx, a.Name)
 			total, mine, _ := st.MessageCount(ctx, a.Name)
 			fmt.Fprintf(tw, "%s\t%s\t%s\t%d\t%d\t%d\n", a.Name, a.Mode, phone, len(systems), total, mine)
