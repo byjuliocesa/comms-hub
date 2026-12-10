@@ -4,6 +4,7 @@ package store
 
 import (
 	"context"
+	"crypto/subtle"
 	"database/sql"
 	"errors"
 	"fmt"
@@ -273,4 +274,33 @@ func (s *Store) Counts(ctx context.Context) (QueueCounts, error) {
 		`SELECT COALESCE(SUM(status = 'pending'), 0), COALESCE(SUM(status = 'failed'), 0) FROM deliveries`).
 		Scan(&c.Pending, &c.Failed)
 	return c, err
+}
+
+// SystemByToken acha o sistema dono do token, comparando em tempo constante.
+func (s *Store) SystemByToken(ctx context.Context, token string) (System, bool, error) {
+	systems, err := s.Systems(ctx)
+	if err != nil || token == "" {
+		return System{}, false, err
+	}
+	for _, sys := range systems {
+		if subtle.ConstantTimeCompare([]byte(sys.Token), []byte(token)) == 1 {
+			return sys, true, nil
+		}
+	}
+	return System{}, false, nil
+}
+
+// Received é uma mensagem recebida, achada pelo id.
+type Received struct {
+	Chat, Text string
+}
+
+// MessageByID acha uma mensagem recebida pelo id do canal.
+func (s *Store) MessageByID(ctx context.Context, channelName, id string) (Received, bool, error) {
+	var r Received
+	err := s.db.QueryRowContext(ctx, `SELECT chat, text FROM messages WHERE channel = ? AND id = ?`, channelName, id).Scan(&r.Chat, &r.Text)
+	if errors.Is(err, sql.ErrNoRows) {
+		return Received{}, false, nil
+	}
+	return r, err == nil, err
 }

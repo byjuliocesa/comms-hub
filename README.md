@@ -6,8 +6,8 @@ O hub não interpreta o conteúdo: só roteia.
 
 ## Status
 
-Etapas (a) e (b) prontas: canal WhatsApp, cadastro de sistemas, roteamento e fila de entrega com novas tentativas.
-Falta: envio dos sistemas para o dono (c), aviso de falha (d) e migração do Orla (e).
+Etapas (a), (b) e (c) prontas: canal WhatsApp, cadastro de sistemas, roteamento, fila de entrega com novas
+tentativas e API para os sistemas escreverem ao dono. Falta: aviso de falha (d) e migração do Orla (e).
 
 ## Roteamento de entrada (planejado)
 
@@ -57,6 +57,28 @@ O hub faz `POST` no endereço do sistema com `Authorization: Bearer <token>` e `
 - Qualquer `2xx` confirma. Outra resposta ou falta de resposta gera nova tentativa: 5 s, 10 s, 20 s... até 10 min, no máximo 10 vezes.
 - Campos novos podem aparecer; ignore os desconhecidos. Mudar ou tirar campo exige versão nova.
 
+### Sistema escrevendo ao dono
+
+`POST http://127.0.0.1:4420/v1/send` com `Authorization: Bearer <token>`:
+
+```json
+{"text": "build quebrou"}
+```
+
+- O hub põe a tag na frente (`[Orla] build quebrou`) e devolve `{"id": "3EB0..."}`.
+- Quando o dono responder citando essa mensagem, o evento chega ao sistema com `reply_to` igual a esse `id`.
+- `{"text": "...", "reply_to": "whatsapp:<id>"}` responde, citando, uma mensagem recebida (ex.: uma notícia).
+- Erros: `401` token, `400` corpo, `404` `reply_to` desconhecido, `409` dono sem endereço,
+  `503` WhatsApp desconectado, `502` envio recusado.
+- `GET /v1/health` diz se o WhatsApp está conectado.
+
+## Serviço
+
+```bash
+systemctl --user enable --now comms-hub    # ~/.config/systemd/user/comms-hub.service
+journalctl --user -u comms-hub -f          # log, sem conteúdo de mensagem
+```
+
 ## Desenvolvimento
 
 ```bash
@@ -69,7 +91,7 @@ go test ./...
 - [x] (a) CLI `comms` com pareamento por QR
 - [x] (a) canal WhatsApp: eco validado de ponta a ponta
 - [x] (b) cadastro de sistemas e roteamento
-- [ ] (c) envio dos sistemas para a pessoa
+- [x] (c) envio dos sistemas para a pessoa
 - [ ] (d) saúde e aviso de falha
 - [ ] (e) migração do Orla
 

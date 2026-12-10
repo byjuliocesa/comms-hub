@@ -21,6 +21,7 @@ type Message struct {
 	From        string // remetente: no WhatsApp, o número só com dígitos
 	Chat        string // endereço da conversa no canal, para onde vai a resposta
 	ReplyTo     string // ID da mensagem citada, vazio se não houver
+	QuoteText   string // ao enviar com ReplyTo: o texto citado, mostrado no balão
 	Text        string
 	At          time.Time // quando o canal recebeu
 	Attachments []Attachment

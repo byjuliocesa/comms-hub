@@ -11,14 +11,17 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"net/http"
 	"os"
 	"os/signal"
 	"path/filepath"
 	"syscall"
 	"text/tabwriter"
+	"time"
 
 	"github.com/mdp/qrterminal/v3"
 
+	"github.com/byjuliocesa/comms-hub/internal/api"
 	"github.com/byjuliocesa/comms-hub/internal/channel"
 	"github.com/byjuliocesa/comms-hub/internal/contract"
 	"github.com/byjuliocesa/comms-hub/internal/deliver"
@@ -34,14 +37,15 @@ const usage = `uso:
   comms system list                            lista os sistemas
   comms system rm <nome>                       remove um sistema
   comms news <sistema>                         quem recebe mensagens de outras pessoas ("-" desliga)
-  comms serve                                  roda o hub
+  comms serve [--listen 127.0.0.1:4420]        roda o hub e a API dos sistemas
 
 <número>: só dígitos, com DDI (ex.: 5571999999999).
 Dados ficam em $COMMS_DATA (padrão: ~/.local/share/comms-hub).`
 
 const (
-	keyOwner = "owner"
-	keyNews  = "news"
+	keyOwner     = "owner"
+	keyOwnerChat = "owner_chat" // endereço do dono no WhatsApp, descoberto no primeiro envio
+	keyNews      = "news"
 )
 
 func dataDir() string {
@@ -116,7 +120,7 @@ func main() {
 		}
 		st := openStore()
 		defer st.Close()
-		if err := st.SetSetting(ctx, keyOwner, channel.Digits(args[0])); err != nil {
+		if err := setOwner(ctx, st, args[0]); err != nil {
 			log.Fatal(err)
 		}
 		fmt.Println("Dono definido.")
@@ -130,15 +134,16 @@ func main() {
 	case "serve":
 		fs := flag.NewFlagSet("serve", flag.ExitOnError)
 		owner := fs.String("owner", "", "define o dono antes de rodar (mesmo que `comms owner`)")
+		listen := fs.String("listen", "127.0.0.1:4420", "endereço da API dos sistemas")
 		_ = fs.Parse(args)
 		st := openStore()
 		defer st.Close()
 		if *owner != "" {
-			if err := st.SetSetting(ctx, keyOwner, channel.Digits(*owner)); err != nil {
+			if err := setOwner(ctx, st, *owner); err != nil {
 				log.Fatal(err)
 			}
 		}
-		serve(ctx, openWhatsApp(ctx), st)
+		serve(ctx, openWhatsApp(ctx), st, *listen)
 	default:
 		fail(usage)
 	}
@@ -256,6 +261,14 @@ func newsCmd(ctx context.Context, name string) {
 	fmt.Println("Feito.")
 }
 
+// setOwner troca o dono e esquece o endereço do anterior.
+func setOwner(ctx context.Context, st *store.Store, number string) error {
+	if err := st.SetSetting(ctx, keyOwner, channel.Digits(number)); err != nil {
+		return err
+	}
+	return st.SetSetting(ctx, keyOwnerChat, "")
+}
+
 func newToken() string {
 	b := make([]byte, 32)
 	if _, err := rand.Read(b); err != nil {
@@ -264,7 +277,7 @@ func newToken() string {
 	return base64.RawURLEncoding.EncodeToString(b)
 }
 
-func serve(ctx context.Context, w *channel.WhatsApp, st *store.Store) {
+func serve(ctx context.Context, w *channel.WhatsApp, st *store.Store, listen string) {
 	if !w.Paired() {
 		log.Fatal("WhatsApp não pareado: rode `comms pair whatsapp` antes")
 	}
@@ -272,6 +285,30 @@ func serve(ctx context.Context, w *channel.WhatsApp, st *store.Store) {
 		log.Fatal("dono não definido: rode `comms owner <número>` antes")
 	}
 	go deliver.New(st).Run(ctx)
+
+	srv := &http.Server{
+		Addr:              listen,
+		ReadHeaderTimeout: 5 * time.Second,
+		Handler: (&api.Server{
+			Store:   st,
+			Channel: w,
+			OwnerChat: func(ctx context.Context) (string, error) {
+				return ownerChat(ctx, st, w)
+			},
+		}).Handler(),
+	}
+	go func() {
+		<-ctx.Done()
+		sctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		_ = srv.Shutdown(sctx)
+	}()
+	go func() {
+		log.Printf("API dos sistemas em http://%s", listen)
+		if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+			log.Fatalf("API: %v", err)
+		}
+	}()
 
 	in := make(chan channel.Message)
 	go func() {
@@ -285,6 +322,25 @@ func serve(ctx context.Context, w *channel.WhatsApp, st *store.Store) {
 	if err := w.Start(ctx, in); err != nil {
 		log.Fatal(err)
 	}
+}
+
+// ownerChat devolve o endereço do dono, perguntando ao WhatsApp na primeira vez.
+func ownerChat(ctx context.Context, st *store.Store, w *channel.WhatsApp) (string, error) {
+	if chat, err := st.Setting(ctx, keyOwnerChat); err != nil || chat != "" {
+		return chat, err
+	}
+	owner, err := st.Setting(ctx, keyOwner)
+	if err != nil {
+		return "", err
+	}
+	if owner == "" {
+		return "", api.ErrNoOwner
+	}
+	chat, err := w.Resolve(ctx, owner)
+	if err != nil {
+		return "", err
+	}
+	return chat, st.SetSetting(ctx, keyOwnerChat, chat)
 }
 
 // replier envia uma resposta do próprio hub na conversa de origem.

@@ -123,11 +123,43 @@ func (w *WhatsApp) Send(ctx context.Context, to string, m Message) (string, erro
 			return "", err
 		}
 	}
-	resp, err := w.client.SendMessage(ctx, jid, &waE2E.Message{Conversation: proto.String(m.Text)})
+	msg := &waE2E.Message{Conversation: proto.String(m.Text)}
+	if m.ReplyTo != "" {
+		// Citação: o WhatsApp mostra o trecho citado e quem recebe casa a resposta por ele.
+		msg = &waE2E.Message{ExtendedTextMessage: &waE2E.ExtendedTextMessage{
+			Text: proto.String(m.Text),
+			ContextInfo: &waE2E.ContextInfo{
+				StanzaID:      proto.String(m.ReplyTo),
+				Participant:   proto.String(jid.String()),
+				QuotedMessage: &waE2E.Message{Conversation: proto.String(m.QuoteText)},
+			},
+		}}
+	}
+	resp, err := w.client.SendMessage(ctx, jid, msg)
 	if err != nil {
 		return "", err
 	}
 	return resp.ID, nil
+}
+
+// Connected diz se o canal está conectado e com o pareamento válido.
+func (w *WhatsApp) Connected() bool {
+	return w.client != nil && w.client.IsConnected() && w.client.IsLoggedIn()
+}
+
+// Resolve devolve o endereço de conversa de um número no WhatsApp.
+// Contas antigas no Brasil não têm o 9 depois do DDD; o WhatsApp diz qual vale.
+func (w *WhatsApp) Resolve(ctx context.Context, phone string) (string, error) {
+	resp, err := w.client.IsOnWhatsApp(ctx, []string{"+" + Digits(phone)})
+	if err != nil {
+		return "", err
+	}
+	for _, r := range resp {
+		if r.IsIn {
+			return r.JID.String(), nil
+		}
+	}
+	return "", fmt.Errorf("o número %s não está no WhatsApp", Digits(phone))
 }
 
 // incoming converte uma mensagem direta de texto. Ignora grupos, reações e as do próprio número.
