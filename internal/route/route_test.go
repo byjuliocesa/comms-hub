@@ -84,8 +84,8 @@ func TestAskTagText(t *testing.T) {
 }
 
 func TestSenderRule(t *testing.T) {
-	rules := []store.Rule{{Sender: "557191862382", System: "orla", Label: "Work"}}
-	in := Input{Msg: channel.Message{From: "5571991862382", Text: "card novo"}, Systems: systems, Rules: rules, News: "orbit"}
+	rules := []store.Rule{{Sender: "557188887777", System: "orla", Label: "Work"}}
+	in := Input{Msg: channel.Message{From: "5571988887777", Text: "card novo"}, Systems: systems, Rules: rules, News: "orbit"}
 	got := Decide(in)
 	want := Decision{System: "orla", Kind: contract.KindNews, Text: "[Work] card novo", Label: "Work", Reason: "remetente"}
 	if got != want {
@@ -98,7 +98,7 @@ func TestSenderRule(t *testing.T) {
 	}
 	// Regra para sistema removido cai no destino de notícias.
 	in.Owner = false
-	in.Rules = []store.Rule{{Sender: "557191862382", System: "antigo", Label: "Work"}}
+	in.Rules = []store.Rule{{Sender: "557188887777", System: "antigo", Label: "Work"}}
 	if got := Decide(in); got.System != "orbit" || got.Reason != "noticia" {
 		t.Fatalf("regra órfã: %+v", got)
 	}

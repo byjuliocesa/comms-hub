@@ -61,7 +61,7 @@ func TestMigratesV1KeepingData(t *testing.T) {
 		`INSERT INTO systems VALUES ('orla', 'Orla', 'http://x', 'tok', 1)`,
 		`INSERT INTO sent VALUES ('WA1', 'orla', 1)`,
 		`INSERT INTO messages VALUES ('M1', 'whatsapp', '5511', 'c', 'oi', 'news', 'orla', 1)`,
-		`INSERT INTO sender_rules VALUES ('557191862382', 'orla', 'Work')`,
+		`INSERT INTO sender_rules VALUES ('557188887777', 'orla', 'Work')`,
 		`INSERT INTO settings VALUES ('news', 'orla')`,
 	} {
 		if _, err := db.Exec(q); err != nil {
@@ -252,24 +252,24 @@ func TestQueue(t *testing.T) {
 func TestRules(t *testing.T) {
 	st := withAccounts(t)
 	ctx := context.Background()
-	if err := st.AddRule(ctx, Rule{Sender: "+55 71 9186-2382", System: "orla", Label: "Work"}); err == nil {
+	if err := st.AddRule(ctx, Rule{Sender: "+55 71 8888-7777", System: "orla", Label: "Work"}); err == nil {
 		t.Fatal("aceitou regra para sistema não cadastrado")
 	}
 	_ = st.AddSystem(ctx, System{Name: "orla", Account: "agente", Tag: "Orla", URL: "http://x", Token: "t"})
-	if err := st.AddRule(ctx, Rule{Sender: "+55 71 9186-2382", System: "orla", Label: "[Work]"}); err != nil {
+	if err := st.AddRule(ctx, Rule{Sender: "+55 71 8888-7777", System: "orla", Label: "[Work]"}); err != nil {
 		t.Fatal(err)
 	}
 	rules, _ := st.Rules(ctx, "agente")
-	if len(rules) != 1 || rules[0].Sender != "557191862382" || rules[0].Label != "Work" || rules[0].Account != "agente" {
+	if len(rules) != 1 || rules[0].Sender != "557188887777" || rules[0].Label != "Work" || rules[0].Account != "agente" {
 		t.Fatalf("rules = %+v", rules)
 	}
 	if r, _ := st.Rules(ctx, "pessoal"); len(r) != 0 {
 		t.Fatalf("regra vazou para outra conta: %+v", r)
 	}
-	if err := st.RemoveRule(ctx, "557191862382"); err != nil {
+	if err := st.RemoveRule(ctx, "557188887777"); err != nil {
 		t.Fatal(err)
 	}
-	if err := st.RemoveRule(ctx, "557191862382"); !errors.Is(err, ErrNotFound) {
+	if err := st.RemoveRule(ctx, "557188887777"); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("err = %v", err)
 	}
 }
