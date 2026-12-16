@@ -39,6 +39,7 @@ const usage = `uso:
   comms export <conta> [--minhas]                mensagens guardadas, uma por linha em JSON
 
   comms serve [--listen 127.0.0.1:4420]          roda o hub e a API dos sistemas
+  comms version                                  versão instalada ("dev" se compilada do código)
 
 Modos de conta:
   route    o hub roteia: o dono fala com sistemas pela tag ou pelo reply. Aceita sistemas.
@@ -47,6 +48,9 @@ Modos de conta:
 
 <número>: só dígitos, com DDI (ex.: 5571999999999).
 Dados ficam em $COMMS_DATA (padrão: ~/.local/share/comms-hub), legíveis só pelo dono.`
+
+// version é preenchida pela release.
+var version = "dev"
 
 const (
 	keyOwner     = "owner"
@@ -148,6 +152,8 @@ func main() {
 	args := os.Args[2:]
 
 	switch os.Args[1] {
+	case "version":
+		fmt.Println(version)
 	case "status":
 		status(ctx)
 	case "account":

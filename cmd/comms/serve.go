@@ -35,9 +35,6 @@ func serve(ctx context.Context, st *store.Store, listen string) {
 			routeChans[a.Name] = w
 		}
 	}
-	if len(chans) == 0 {
-		log.Fatal("nenhuma conta pareada: rode `comms account add <conta>`")
-	}
 	if owner, _ := st.Setting(ctx, keyOwner); owner == "" && len(routeChans) > 0 {
 		log.Fatal("dono não definido: rode `comms owner <número>` antes")
 	}
@@ -75,6 +72,12 @@ func serve(ctx context.Context, st *store.Store, listen string) {
 			}
 		}
 	}()
+	if len(chans) == 0 {
+		// Recém-instalado: sair aqui faria o systemd reiniciar o hub sem parar.
+		log.Print("nenhuma conta pareada: rode `comms owner <número>` e `comms account add <conta>`")
+		<-ctx.Done()
+		return
+	}
 	log.Printf("hub ligando com %d conta(s)", len(chans))
 	done := make(chan struct{}, len(chans))
 	for _, w := range chans {

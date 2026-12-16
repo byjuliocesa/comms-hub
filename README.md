@@ -17,7 +17,28 @@ tentativas e API para os sistemas escreverem ao dono. Falta: aviso de falha (d) 
 
 Só o dono manda comandos. Mensagens de outras pessoas viram notícia, nunca ordem.
 
+## Instalar e atualizar
+
+No Linux x86_64, o mesmo comando instala e atualiza:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/byjuliocesa/comms-hub/main/install.sh | sh
+```
+
+Ele baixa a última release, confere o sha256, põe o binário em `~/.local/bin/comms` e cria o serviço
+systemd do usuário `comms-hub`, que só ouve em `127.0.0.1:4420`. Se o hub já estiver instalado, troca o
+binário e reinicia o serviço se ele estiver rodando; o arquivo do serviço e os dados ficam como estão.
+
+```bash
+comms version    # versão instalada
+```
+
+Depois de instalar, defina o dono com `comms owner` e ligue um número com `comms account add`, nesta ordem:
+sem dono, o hub não sobe com uma conta de roteamento. Cada push na `main` publica uma release nova se os testes passarem.
+
 ## Uso
+
+Compilando do código; com o hub instalado, use `comms` no lugar de `./bin/comms`.
 
 ```bash
 go build -o bin/comms ./cmd/comms
@@ -94,7 +115,7 @@ O hub faz `POST` no endereço do sistema com `Authorization: Bearer <token>` e `
 ## Serviço
 
 ```bash
-systemctl --user enable --now comms-hub    # ~/.config/systemd/user/comms-hub.service
+systemctl --user restart comms-hub         # ~/.config/systemd/user/comms-hub.service
 journalctl --user -u comms-hub -f          # log, sem conteúdo de mensagem
 ```
 
