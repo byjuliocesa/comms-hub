@@ -8,6 +8,8 @@ import (
 	"log"
 	"net/http"
 	"strings"
+	"sync"
+	"time"
 	"unicode/utf8"
 
 	"github.com/byjuliocesa/comms-hub/internal/channel"
@@ -17,6 +19,12 @@ import (
 
 // MaxText é o tamanho máximo de uma mensagem, em caracteres.
 const MaxText = 3800
+
+// Limites de mensagens iniciadas a um contato: dois robôs conversando não param sozinhos.
+const (
+	MaxContactHour = 30
+	MaxContactDay  = 150
+)
 
 // Sender é o canal por onde o hub escreve.
 type Sender interface {
@@ -32,6 +40,11 @@ type Server struct {
 	Channels map[string]Sender
 	// OwnerChat devolve o endereço de conversa do dono na conta.
 	OwnerChat func(ctx context.Context, account string) (string, error)
+	// Resolve devolve o endereço de conversa de um número, pela conta.
+	Resolve func(ctx context.Context, account, number string) (string, error)
+
+	mu    sync.Mutex
+	times map[string][]time.Time // envios do último dia, por sistema e contato
 }
 
 // SendRequest é o corpo de POST /v1/send.
@@ -40,6 +53,9 @@ type SendRequest struct {
 	// ReplyTo cita uma mensagem recebida (o id do evento, como "whatsapp:3EB0..."),
 	// e a resposta vai para quem a escreveu. Vazio escreve ao dono.
 	ReplyTo string `json:"reply_to,omitempty"`
+	// To escreve a um contato autorizado pelo dono (`comms contact add`), sem a tag.
+	// Não combina com ReplyTo.
+	To string `json:"to,omitempty"`
 }
 
 // SendResponse traz o id da mensagem enviada: um reply do dono a ela chega ao sistema
@@ -105,7 +121,36 @@ func (s *Server) send(w http.ResponseWriter, r *http.Request) {
 
 	out := channel.Message{Text: clip("[" + sys.Tag + "] " + req.Text)}
 	var to string
-	if req.ReplyTo != "" {
+	if req.To != "" {
+		if req.ReplyTo != "" {
+			fail(w, http.StatusBadRequest, "use to ou reply_to, não os dois")
+			return
+		}
+		contact, ok, err := s.contact(ctx, sys, req.To)
+		if err != nil {
+			fail(w, http.StatusInternalServerError, "erro interno")
+			return
+		}
+		if !ok {
+			fail(w, http.StatusForbidden, "contato não autorizado: o dono libera com comms contact add")
+			return
+		}
+		if to = contact.Chat; to == "" {
+			if to, err = s.Resolve(ctx, sys.Account, contact.Number); err != nil {
+				log.Printf("envio de %s a contato: sem endereço: %v", sys.Name, err)
+				fail(w, http.StatusBadGateway, "o WhatsApp não achou esse número")
+				return
+			}
+			if err := s.Store.SetContactChat(ctx, contact, to); err != nil {
+				log.Printf("envio de %s: não guardou o endereço do contato: %v", sys.Name, err)
+			}
+		}
+		if !s.allow(sys.Name+" "+contact.Number, time.Now()) {
+			fail(w, http.StatusTooManyRequests, "limite de mensagens a este contato atingido")
+			return
+		}
+		out.Text = clip(req.Text)
+	} else if req.ReplyTo != "" {
 		id := strings.TrimPrefix(req.ReplyTo, "whatsapp:")
 		got, found, err := s.Store.MessageByID(ctx, sys.Account, id)
 		if err != nil {
@@ -136,6 +181,45 @@ func (s *Server) send(w http.ResponseWriter, r *http.Request) {
 	}
 	log.Printf("mensagem de %s enviada", sys.Name)
 	writeJSON(w, http.StatusOK, SendResponse{ID: id})
+}
+
+// contact acha, entre os contatos do sistema, o que tem esse número.
+func (s *Server) contact(ctx context.Context, sys store.System, number string) (store.Contact, bool, error) {
+	all, err := s.Store.Contacts(ctx, sys.Name)
+	if err != nil {
+		return store.Contact{}, false, err
+	}
+	for _, c := range all {
+		if channel.SamePhone(c.Number, number) {
+			return c, true, nil
+		}
+	}
+	return store.Contact{}, false, nil
+}
+
+// allow conta um envio ao contato e diz se ele cabe nos limites.
+func (s *Server) allow(key string, now time.Time) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.times == nil {
+		s.times = map[string][]time.Time{}
+	}
+	var day []time.Time
+	hour := 0
+	for _, t := range s.times[key] {
+		if now.Sub(t) < 24*time.Hour {
+			day = append(day, t)
+			if now.Sub(t) < time.Hour {
+				hour++
+			}
+		}
+	}
+	ok := hour < MaxContactHour && len(day) < MaxContactDay
+	if ok {
+		day = append(day, now)
+	}
+	s.times[key] = day
+	return ok
 }
 
 // clip mantém a mensagem abaixo do limite prático do WhatsApp.

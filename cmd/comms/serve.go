@@ -49,6 +49,9 @@ func serve(ctx context.Context, st *store.Store, listen string) {
 			OwnerChat: func(ctx context.Context, account string) (string, error) {
 				return ownerChat(ctx, st, chans[account], account)
 			},
+			Resolve: func(ctx context.Context, account, number string) (string, error) {
+				return chans[account].Resolve(ctx, number)
+			},
 		}).Handler(),
 	}
 	go func() {

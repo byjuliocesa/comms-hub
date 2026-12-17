@@ -35,6 +35,8 @@ const usage = `uso:
   comms system list | comms system rm <nome>
   comms rule add <número> --system <S> --label <L>   mensagens desse número vão para S como [L]
   comms rule list | comms rule rm <número>
+  comms contact add <número> --system <S>        deixa S escrever primeiro a esse número
+  comms contact list | comms contact rm <número>
   comms news <conta> <sistema>                   quem recebe mensagens de outras pessoas ("-" desliga)
   comms export <conta> [--minhas]                mensagens guardadas, uma por linha em JSON
 
@@ -172,6 +174,8 @@ func main() {
 		systemCmd(ctx, args)
 	case "rule":
 		ruleCmd(ctx, args)
+	case "contact":
+		contactCmd(ctx, args)
 	case "news":
 		if len(args) != 2 {
 			fail("uso: comms news <conta> <sistema>   (\"-\" no lugar do sistema só guarda)")
@@ -334,6 +338,50 @@ func onlyRouteAccount(ctx context.Context, st *store.Store) string {
 		fail("diga a conta com --account (contas de roteamento: " + strings.Join(route, ", ") + ")")
 	}
 	return route[0]
+}
+
+func contactCmd(ctx context.Context, args []string) {
+	if len(args) == 0 {
+		fail(usage)
+	}
+	st := openStore(ctx)
+	defer st.Close()
+	switch args[0] {
+	case "add":
+		if len(args) < 2 {
+			fail("uso: comms contact add <número> --system <S>")
+		}
+		fs := flag.NewFlagSet("contact add", flag.ExitOnError)
+		sys := fs.String("system", "", "sistema que pode escrever a esse número")
+		_ = fs.Parse(args[2:])
+		if err := st.AddContact(ctx, args[1], *sys); err != nil {
+			fail(err.Error())
+		}
+		fmt.Println("Contato autorizado.")
+	case "list":
+		contacts, err := st.Contacts(ctx, "")
+		if err != nil {
+			log.Fatal(err)
+		}
+		tw := tabwriter.NewWriter(os.Stdout, 0, 2, 2, ' ', 0)
+		fmt.Fprintln(tw, "CONTA\tNÚMERO\tSISTEMA")
+		for _, c := range contacts {
+			fmt.Fprintf(tw, "%s\t%s\t%s\n", c.Account, c.Number, c.System)
+		}
+		tw.Flush()
+	case "rm":
+		if len(args) != 2 {
+			fail("uso: comms contact rm <número>")
+		}
+		if err := st.RemoveContact(ctx, args[1]); errors.Is(err, store.ErrNotFound) {
+			fail("contato não encontrado")
+		} else if err != nil {
+			log.Fatal(err)
+		}
+		fmt.Println("Contato removido.")
+	default:
+		fail(usage)
+	}
 }
 
 func ruleCmd(ctx context.Context, args []string) {

@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/byjuliocesa/comms-hub/internal/channel"
 	"github.com/byjuliocesa/comms-hub/internal/store"
@@ -45,6 +46,8 @@ func setup(t *testing.T) (*httptest.Server, *fakeChannel, *store.Store) {
 	ch := &fakeChannel{up: true}
 	srv := httptest.NewServer((&Server{Store: st, Channels: map[string]Sender{"agente": ch}, OwnerChat: func(_ context.Context, acc string) (string, error) {
 		return "dono-" + acc + "@s.whatsapp.net", nil
+	}, Resolve: func(_ context.Context, _, number string) (string, error) {
+		return number + "@s.whatsapp.net", nil
 	}}).Handler())
 	t.Cleanup(srv.Close)
 	return srv, ch, st
@@ -150,5 +153,53 @@ func TestHealthKeepsV1AnswerWithoutToken(t *testing.T) {
 	ch.up = false
 	if out := get(""); out["whatsapp"] != false {
 		t.Fatalf("desconectado sem token = %v", out)
+	}
+}
+
+func TestSendToContactOnlyWhenAllowed(t *testing.T) {
+	srv, ch, st := setup(t)
+	ctx := context.Background()
+	if code, _ := post(t, srv.URL, "tok", `{"text":"oi","to":"5511900000000"}`); code != 403 || len(ch.sent) != 0 {
+		t.Fatalf("sem autorização: code=%d enviadas=%d", code, len(ch.sent))
+	}
+	if err := st.AddContact(ctx, "+55 11 90000-0000", "orla"); err != nil {
+		t.Fatal(err)
+	}
+	// O número vale com ou sem DDI, e a mensagem vai sem a tag.
+	if code, out := post(t, srv.URL, "tok", `{"text":"oi","to":"11900000000"}`); code != 200 || out["id"] != "WA1" {
+		t.Fatalf("code=%d out=%v", code, out)
+	}
+	if ch.to[0] != "5511900000000@s.whatsapp.net" || ch.sent[0].Text != "oi" {
+		t.Fatalf("to=%q msg=%+v", ch.to[0], ch.sent[0])
+	}
+	if cs, _ := st.Contacts(ctx, "orla"); len(cs) != 1 || cs[0].Chat != "5511900000000@s.whatsapp.net" {
+		t.Fatalf("endereço não guardado: %+v", cs)
+	}
+	if code, _ := post(t, srv.URL, "tok", `{"text":"x","to":"5511900000000","reply_to":"whatsapp:IN1"}`); code != 400 {
+		t.Fatalf("to com reply_to: code=%d", code)
+	}
+	for i := 1; i < MaxContactHour; i++ {
+		if code, _ := post(t, srv.URL, "tok", `{"text":"oi","to":"5511900000000"}`); code != 200 {
+			t.Fatalf("envio %d: code=%d", i+1, code)
+		}
+	}
+	if code, _ := post(t, srv.URL, "tok", `{"text":"oi","to":"5511900000000"}`); code != 429 {
+		t.Fatalf("acima do limite: code=%d", code)
+	}
+	if err := st.RemoveContact(ctx, "5511900000000"); err != nil {
+		t.Fatal(err)
+	}
+	if code, _ := post(t, srv.URL, "tok", `{"text":"oi","to":"5511900000000"}`); code != 403 {
+		t.Fatalf("depois de tirar: code=%d", code)
+	}
+}
+
+func TestContactLimitsFreeUpWithTime(t *testing.T) {
+	s, now := &Server{}, time.Now()
+	for i := 0; i < MaxContactHour; i++ {
+		s.allow("a", now)
+	}
+	if s.allow("a", now) || !s.allow("b", now) || !s.allow("a", now.Add(61*time.Minute)) {
+		t.Fatal("limite por hora errado")
 	}
 }

@@ -48,6 +48,7 @@ go build -o bin/comms ./cmd/comms
 ./bin/comms owner 5571999999999                               # só o dono manda comandos
 ./bin/comms system add orla --account agente --tag Orla --url http://127.0.0.1:4410/hub
 ./bin/comms rule add 5571900000000 --system orla --label Work # um número vai a um sistema como [Work]
+./bin/comms contact add 5571900000000 --system orla           # deixa o sistema escrever primeiro a esse número
 ./bin/comms news agente orla                                  # quem recebe mensagens de outras pessoas
 ./bin/comms export pessoal --minhas > minhas.jsonl            # o que o próprio número escreveu
 ./bin/comms status
@@ -108,6 +109,9 @@ O hub faz `POST` no endereço do sistema com `Authorization: Bearer <token>` e `
 - O hub põe a tag na frente (`[Orla] build quebrou`) e devolve `{"id": "3EB0..."}`.
 - Quando o dono responder citando essa mensagem, o evento chega ao sistema com `reply_to` igual a esse `id`.
 - `{"text": "...", "reply_to": "whatsapp:<id>"}` responde, citando, uma mensagem recebida (ex.: uma notícia).
+- `{"text": "...", "to": "<número>"}` escreve a um contato que o dono autorizou com `comms contact add`, sem a tag.
+  No máximo 30 mensagens por hora e 150 por dia a cada contato; acima disso, `429`. Sem autorização, `403`.
+  `comms contact rm` corta na hora.
 - Erros: `401` token, `400` corpo, `404` `reply_to` desconhecido, `409` dono sem endereço,
   `503` WhatsApp desconectado, `502` envio recusado.
 - `GET /v1/health` diz se o WhatsApp está conectado: com o token, o da conta do sistema; sem token, se alguma conta de roteamento está.

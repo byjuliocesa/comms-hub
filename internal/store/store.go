@@ -66,6 +66,14 @@ type Rule struct {
 	Label   string // vai como [Label] no começo do texto e no campo label do evento
 }
 
+// Contact é alguém, além do dono, a quem um sistema pode escrever primeiro. Só o dono autoriza.
+type Contact struct {
+	Account string
+	Number  string // só dígitos, com DDI
+	System  string
+	Chat    string // endereço no WhatsApp; vazio até o primeiro envio
+}
+
 // Received é uma mensagem recebida, achada pelo id.
 type Received struct {
 	Chat, Text string
@@ -130,6 +138,16 @@ CREATE TABLE IF NOT EXISTS sender_rules (
 	label  TEXT NOT NULL
 );
 `
+
+// contactsTable é criada em qualquer versão do banco: ninguém depende dela para migrar.
+const contactsTable = `
+CREATE TABLE IF NOT EXISTS contacts (
+	account TEXT NOT NULL,
+	number  TEXT NOT NULL,
+	system  TEXT NOT NULL,
+	chat    TEXT NOT NULL DEFAULT '',
+	PRIMARY KEY (system, number)
+);`
 
 // LegacyAccount é a conta que recebe o que existia antes de haver contas.
 const LegacyAccount = "agente"
@@ -207,6 +225,9 @@ func Open(path string) (*Store, error) {
 func migrate(db *sql.DB) error {
 	if _, err := db.Exec(schemaV1); err != nil {
 		return fmt.Errorf("criar tabelas: %w", err)
+	}
+	if _, err := db.Exec(contactsTable); err != nil {
+		return fmt.Errorf("criar contatos: %w", err)
 	}
 	var v int
 	if err := db.QueryRow(`PRAGMA user_version`).Scan(&v); err != nil {
@@ -303,6 +324,7 @@ func (s *Store) RemoveAccount(ctx context.Context, name string) error {
 	for _, q := range []string{
 		`DELETE FROM messages WHERE account = ?`,
 		`DELETE FROM sender_rules WHERE account = ?`,
+		`DELETE FROM contacts WHERE account = ?`,
 		`DELETE FROM sent WHERE account = ?`,
 		`DELETE FROM settings WHERE key IN ('news:' || ?1, 'owner_chat:' || ?1)`,
 	} {
@@ -356,8 +378,10 @@ func (s *Store) RemoveSystem(ctx context.Context, name string) error {
 	if n, _ := res.RowsAffected(); n == 0 {
 		return ErrNotFound
 	}
-	if _, err := s.db.ExecContext(ctx, `DELETE FROM sender_rules WHERE system = ?`, name); err != nil {
-		return err
+	for _, q := range []string{`DELETE FROM sender_rules WHERE system = ?`, `DELETE FROM contacts WHERE system = ?`} {
+		if _, err := s.db.ExecContext(ctx, q, name); err != nil {
+			return err
+		}
 	}
 	_, err = s.db.ExecContext(ctx, `DELETE FROM deliveries WHERE system = ? AND status = 'pending'`, name)
 	return err
@@ -614,6 +638,65 @@ func (s *Store) Rules(ctx context.Context, account string) ([]Rule, error) {
 // RemoveRule apaga a regra de um remetente em qualquer conta.
 func (s *Store) RemoveRule(ctx context.Context, sender string) error {
 	res, err := s.db.ExecContext(ctx, `DELETE FROM sender_rules WHERE sender = ?`, channel.Digits(sender))
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+// ---- Contatos ----
+
+// AddContact autoriza um sistema a escrever primeiro a um número, pela conta do sistema.
+func (s *Store) AddContact(ctx context.Context, number, system string) error {
+	number = channel.Digits(number)
+	if len(number) < 10 {
+		return fmt.Errorf("número inválido: use DDI e DDD, só dígitos")
+	}
+	var account string
+	err := s.db.QueryRowContext(ctx, `SELECT account FROM systems WHERE name = ?`, system).Scan(&account)
+	if errors.Is(err, sql.ErrNoRows) {
+		return fmt.Errorf("sistema %q não cadastrado", system)
+	}
+	if err != nil {
+		return err
+	}
+	_, err = s.db.ExecContext(ctx,
+		`INSERT INTO contacts (account, number, system) VALUES (?, ?, ?) ON CONFLICT(system, number) DO NOTHING`,
+		account, number, system)
+	return err
+}
+
+// Contacts lista os contatos de um sistema; system vazio lista todos.
+func (s *Store) Contacts(ctx context.Context, system string) ([]Contact, error) {
+	rows, err := s.db.QueryContext(ctx,
+		`SELECT account, number, system, chat FROM contacts WHERE ?1 = '' OR system = ?1 ORDER BY system, number`, system)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []Contact
+	for rows.Next() {
+		var c Contact
+		if err := rows.Scan(&c.Account, &c.Number, &c.System, &c.Chat); err != nil {
+			return nil, err
+		}
+		out = append(out, c)
+	}
+	return out, rows.Err()
+}
+
+// SetContactChat guarda o endereço que o WhatsApp deu ao contato.
+func (s *Store) SetContactChat(ctx context.Context, c Contact, chat string) error {
+	_, err := s.db.ExecContext(ctx, `UPDATE contacts SET chat = ? WHERE system = ? AND number = ?`, chat, c.System, c.Number)
+	return err
+}
+
+// RemoveContact tira a autorização de um número, em todos os sistemas.
+func (s *Store) RemoveContact(ctx context.Context, number string) error {
+	res, err := s.db.ExecContext(ctx, `DELETE FROM contacts WHERE number = ?`, channel.Digits(number))
 	if err != nil {
 		return err
 	}
